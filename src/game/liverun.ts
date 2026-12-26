@@ -137,6 +137,8 @@ export interface LiveLevel {
   /** How many tokens the player must write to clear the level. */
   passes: number;
   diff: Difficulty;
+  /** Shown on the clear screen — a different idea at every stage. */
+  lesson: string;
 }
 
 /**
@@ -145,13 +147,41 @@ export interface LiveLevel {
  * walls climb and the probability hints fade out.
  */
 export const LIVE_LEVELS: LiveLevel[] = [
-  { name: "First words", passes: 4, diff: { speed: 15, gate: 2.3, read: 3.6, row: 1.25, rows: 5, clutter: 0, topP: 0.74, temperature: 0, hint: 1, trickyTokens: 0, movers: 0 } },
-  { name: "Longer sentences", passes: 5, diff: { speed: 17, gate: 2.1, read: 3.4, row: 1.15, rows: 6, clutter: 0.25, topP: 0.68, temperature: 0.1, hint: 0.8, trickyTokens: 0.25, movers: 0.05 } },
-  { name: "Quick steps", passes: 6, diff: { speed: 18.5, gate: 2, read: 3.2, row: 1.05, rows: 7, clutter: 0.45, topP: 0.6, temperature: 0.25, hint: 0.5, trickyTokens: 0.4, movers: 0.12 } },
-  { name: "Crowded track", passes: 6, diff: { speed: 20.5, gate: 1.9, read: 3, row: 0.98, rows: 8, clutter: 0.55, topP: 0.55, temperature: 0.4, hint: 0.3, trickyTokens: 0.55, movers: 0.18 } },
-  { name: "Full speed", passes: 7, diff: { speed: 22, gate: 1.8, read: 2.85, row: 0.9, rows: 9, clutter: 0.65, topP: 0.5, temperature: 0.55, hint: 0.15, trickyTokens: 0.7, movers: 0.24 } },
-  { name: "Long haul", passes: 8, diff: { speed: 23.5, gate: 1.7, read: 2.7, row: 0.84, rows: 10, clutter: 0.75, topP: 0.46, temperature: 0.7, hint: 0, trickyTokens: 0.85, movers: 0.3 } },
-  { name: "No brakes", passes: 8, diff: { speed: 25, gate: 1.6, read: 2.55, row: 0.78, rows: 11, clutter: 0.85, topP: 0.42, temperature: 0.85, hint: 0, trickyTokens: 1, movers: 0.36 } },
+  {
+    name: "First words", passes: 4,
+    diff: { speed: 15, gate: 2.3, read: 3.6, row: 1.25, rows: 5, clutter: 0, topP: 0.74, temperature: 0, hint: 1, trickyTokens: 0, movers: 0 },
+    lesson: "One token at a time: your pick was appended to the input and the model ran again. Predict, append, repeat — that loop is autoregressive generation.",
+  },
+  {
+    name: "Longer sentences", passes: 5,
+    diff: { speed: 17, gate: 2.1, read: 3.4, row: 1.15, rows: 6, clutter: 0.25, topP: 0.68, temperature: 0.1, hint: 0.8, trickyTokens: 0.25, movers: 0.05 },
+    lesson: "Every pick became part of the context, so the probabilities for the next token shifted. Same model, different past, different future.",
+  },
+  {
+    name: "Quick steps", passes: 6,
+    diff: { speed: 18.5, gate: 2, read: 3.2, row: 1.05, rows: 7, clutter: 0.45, topP: 0.6, temperature: 0.25, hint: 0.5, trickyTokens: 0.4, movers: 0.12 },
+    lesson: "The bars at Sample were the model's probability distribution over its whole vocabulary, narrowed to a few candidates. Speed changes your reaction time, not the maths.",
+  },
+  {
+    name: "Crowded track", passes: 6,
+    diff: { speed: 20.5, gate: 1.9, read: 3, row: 0.98, rows: 8, clutter: 0.55, topP: 0.55, temperature: 0.4, hint: 0.3, trickyTokens: 0.55, movers: 0.18 },
+    lesson: "Picking an unlikely token isn't a syntax error: it's still fed back in, and the model has to continue from it — coherence problem and all.",
+  },
+  {
+    name: "Full speed", passes: 7,
+    diff: { speed: 22, gate: 1.8, read: 2.85, row: 0.9, rows: 9, clutter: 0.65, topP: 0.5, temperature: 0.55, hint: 0.15, trickyTokens: 0.7, movers: 0.24 },
+    lesson: "Real decoding is the slow part: each token means another pass through the network. Caching past keys and values — the KV cache — is what makes a long generation bearable.",
+  },
+  {
+    name: "Long haul", passes: 8,
+    diff: { speed: 23.5, gate: 1.7, read: 2.7, row: 0.84, rows: 10, clutter: 0.75, topP: 0.46, temperature: 0.7, hint: 0, trickyTokens: 0.85, movers: 0.3 },
+    lesson: "By now the sentence is mostly tokens you chose. That is conditioning: everything generated so far shapes every next-token distribution.",
+  },
+  {
+    name: "No brakes", passes: 8,
+    diff: { speed: 25, gate: 1.6, read: 2.55, row: 0.78, rows: 11, clutter: 0.85, topP: 0.42, temperature: 0.85, hint: 0, trickyTokens: 1, movers: 0.36 },
+    lesson: "Always taking the top token is greedy decoding — just one strategy. Real systems also sample from the probabilities (temperature, top-p), trading likelihood for variety.",
+  },
 ];
 
 /** After the seven written stages, the last one repeats at rising speed. */
@@ -162,6 +192,7 @@ export function getLiveLevel(index: number): LiveLevel {
   return {
     name: last.name,
     passes: last.passes,
+    lesson: last.lesson,
     diff: {
       ...last.diff,
       speed: Math.min(33, last.diff.speed + extra * 1.1),
@@ -173,19 +204,42 @@ export function getLiveLevel(index: number): LiveLevel {
   };
 }
 
-export function initialPredict(tokens: string[]): Candidate[] {
-  const clean = tokens.filter((t) => !/^\s*$/.test(t));
-  return model().predict(clean, 3);
+/**
+ * The three candidates shown at a Sample gate for a context that already
+ * includes the player's latest pick.
+ *
+ * The top candidate is always the model's most likely token. The other two
+ * are sampled (weighted by their probabilities) from ranks 2–6 instead of
+ * always being ranks 2 and 3 — the way temperature sampling picks plausible
+ * alternatives rather than the same near-duplicates every time. That, plus
+ * the model's repetition penalty, is what stops runs collapsing into the
+ * same few canned lines.
+ *
+ * Synchronous and entirely in-browser: no network wait, ever.
+ */
+export function nextCandidates(tokens: string[], rand: () => number = Math.random): Candidate[] {
+  const ranked = model().predict(lmTokenize(tokens.join("")), 8);
+  if (ranked.length <= 3) return ranked;
+  const shown: Candidate[] = [ranked[0]];
+  const pool = [...ranked.slice(1, 6)];
+  while (shown.length < 3 && pool.length) {
+    const total = pool.reduce((s, c) => s + c.p, 0) || 1;
+    let r = rand() * total;
+    let idx = 0;
+    while (idx < pool.length - 1 && r > pool[idx].p) {
+      r -= pool[idx].p;
+      idx++;
+    }
+    shown.push(pool.splice(idx, 1)[0]);
+  }
+  shown.sort((x, y) => y.p - x.p);
+  const sum = shown.reduce((s, c) => s + c.p, 0) || 1;
+  return shown.map((c) => ({ token: c.token, p: c.p / sum }));
 }
 
-/**
- * Predict the next three candidates for a context that already includes the
- * player's latest pick. Synchronous and entirely in-browser: the baked-in
- * model answers instantly, so the game never waits on a network.
- */
-export function nextCandidates(tokens: string[]): Candidate[] {
-  const clean = lmTokenize(tokens.join(""));
-  return model().predict(clean, 3);
+/** First-pass candidates for a seed prompt; same in-browser prediction. */
+export function initialPredict(tokens: string[]): Candidate[] {
+  return nextCandidates(tokens);
 }
 
 export function makeLiveTrack(seed: number, startingContext: string[], initialCandidates: Candidate[], maxPasses: number, levelIndex = 0): Track & { _ctx: PassCtx; _maxPasses: number } {

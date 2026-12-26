@@ -6,7 +6,7 @@ import { bend, curved, faceMaterial, solid, textMaterial } from "./materials";
 import { INK, PAPER, STAGE_COLOR } from "./palette";
 import { buildChunk, buildRoad, buildSign, CHUNK, disposeChunk } from "./scenery";
 import { buildTrack, LANE, laneX, makeRng, type Gate, type Obstacle, type Pickup, type Section, type Track } from "./track";
-import { appendPass, initialPredict, makeLiveTrack, nextCandidates, type Candidate } from "./liverun";
+import { appendPass, makeLiveTrack, nextCandidates, type Candidate } from "./liverun";
 
 export type Mode = "classic" | "live";
 
@@ -45,6 +45,8 @@ export interface Snapshot {
   hint: Hint;
   choices: { right: number; total: number };
   bonus: number;
+  /** Live mode only: how the current candidates were produced. */
+  liveInfo: string | null;
 }
 
 const VIEW = 125;
@@ -288,7 +290,9 @@ export class Engine {
     this.liveMaxPasses = maxPasses;
     // Every pass is predicted by the in-browser model, synchronously, so
     // there is no startup delay and no network wait at any point.
-    const init = initialPredict(startingContext);
+    const t0 = performance.now();
+    const init = nextCandidates(startingContext);
+    this.liveMs = Math.max(1, Math.round(performance.now() - t0));
     this.loadLive(startingContext, score, init, maxPasses, levelIndex);
     this.phase = "play";
   }
@@ -296,12 +300,16 @@ export class Engine {
   private liveCandidates: Candidate[] = [];
   /** Raw token the player just picked, not yet appended to the live track. */
   private livePendingToken: string | null = null;
+  /** Wall time of the most recent in-browser prediction, shown in the HUD. */
+  private liveMs = 1;
 
   /** Predict the candidates for the next pass from the context including the
-   *  player's actual pick. Runs instantly against the local model. */
+   *  player's actual pick. Runs against the local model, no network. */
   private computeNextCandidates(rawToken: string) {
     const ctx = (this.track as Track & { _ctx: { contextPieces: string[] } })._ctx;
+    const t0 = performance.now();
     this.liveCandidates = nextCandidates([...ctx.contextPieces, rawToken]);
+    this.liveMs = Math.max(1, Math.round(performance.now() - t0));
   }
 
   /** Called from the update loop: once the next pass' candidates are ready
@@ -1110,20 +1118,26 @@ export class Engine {
   // ---------- HUD ----------
 
   private objective(gate?: Gate) {
+    // No output token yet means we are still in prefill: the prompt is being
+    // processed (in parallel, all at once in a real model). After the first
+    // sample we are decoding: one new token per pass, with the past served
+    // from the KV cache. The game replays the stages either way — the labels
+    // say which real phase each stretch stands for.
+    const decode = this.output.length > 0;
     switch (this.section.stage) {
       case "tokenize":
-        return "Which piece comes next?";
+        return gate ? "Which piece comes next?" : "Prefill · Tokenize the prompt";
       case "embed":
-        return "Ride the wave to fill the vector";
+        return decode ? "Decode · Embed the new token — ride the wave" : "Prefill · Embed every prompt token — ride the wave";
       case "attend":
-        return gate?.kind === "attend" ? gate.ask : "Attention applied";
+        return gate?.kind === "attend" ? gate.ask : decode ? "Decode · Attend over the cached past" : "Prefill · Tokens attend to earlier tokens";
       case "transform":
-        return "Take + values, dodge − values";
+        return decode ? "Decode · Transform the new token: take +, dodge −" : "Prefill · Transform all tokens: take +, dodge −";
       case "sample":
-        return gate?.kind === "sample" ? "Pick the most likely token" : "Token sampled";
+        return gate?.kind === "sample" ? "Pick the most likely token (greedy decoding)" : "Token sampled — it joins the input";
       case "loop": {
         const last = this.output[this.output.length - 1]?.text ?? "";
-        return this.section.final ? "End of sequence" : `“${last}” joins the input. Go again`;
+        return this.section.final ? "End of sequence" : `“${last}” joins the input. Real models cache the past and process only it`;
       }
     }
   }
@@ -1162,6 +1176,7 @@ export class Engine {
       hint: this.hint,
       choices: this.choices,
       bonus: this.bonus,
+      liveInfo: this.mode === "live" ? `in-browser n-gram model · predicted in ${this.liveMs} ms` : null,
     };
     const json = JSON.stringify(snap);
     if (json === this.lastJson) return;

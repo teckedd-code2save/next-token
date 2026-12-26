@@ -184,14 +184,19 @@ export function TitleScreen({
               )}
             </div>
             <p className="text-base leading-snug">
-              The gates at the Sample stage come from a real, small language model running entirely in your browser — no server, no key, no cost. Every level is
-              written live, token by token, and the tokens you pick change what comes next. Each level is longer, faster and more crowded than the last.
+              The gates at the Sample stage come from a small n-gram language model running entirely in your browser — no server, no key, no cost. It predicts
+              the next token from the tokens so far, your pick is fed back in, and the sentence is written live, token by token. Each level is longer, faster
+              and more crowded than the last.
             </p>
             <Controls touch={touch} />
             <div className="rounded-xl bg-sun/60 p-4 text-sm leading-snug font-semibold">
               Clear a level by writing its whole sentence. You lose coherence when you pick an improbable token or hit a black block. Your score carries into the
               next level.
             </div>
+            <p className="text-sm leading-snug text-ink/75">
+              Simplified, honestly: one pass here stands in for dozens of layers and many attention heads, the past is replayed rather than read from a KV
+              cache, and taking the top token is greedy decoding — real systems often sample from the probabilities instead.
+            </p>
             <nav aria-label="Live levels" className="mt-auto">
               <ol className="divide-y-2 divide-ink/10 border-y-2 border-ink/10">
                 {LIVE_LEVELS.map((l, i) => {
@@ -282,9 +287,7 @@ function Stats({ rows }: { rows: [string, string][] }) {
 export function ClearScreen({ s, onNext, onQuit }: { s: Snapshot; onNext: () => void; onQuit: () => void }) {
   const wrong = s.output.filter((o) => !o.ok).length;
   const isLive = s.mode === "live";
-  const lesson = isLive
-    ? "In live mode you were steering a real language model running in your browser. Unlikely picks still count as choices — the model has to keep going from them. The next level is faster and more crowded."
-    : getLevel(s.levelIndex).level.lesson;
+  const lesson = isLive ? getLiveLevel(s.levelIndex).lesson : getLevel(s.levelIndex).level.lesson;
   const nextLabel = isLive
     ? s.levelIndex + 1 >= LIVE_LEVELS.length
       ? `Play live level ${s.levelIndex + 2}, faster`

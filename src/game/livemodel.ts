@@ -2,11 +2,14 @@
  * A small, genuinely autoregressive language model for Next Token's Live mode.
  *
  * It uses a trigrams-over-wordpieces model with absolute discounting and
- * linear backoff to bigrams and unigrams. The training corpus is baked in: a
- * mix of short English sentences, code-like phrases and dialogue so the
- * generated text is varied but not random. The model is tiny (the whole
- * corpus fits in a few kilobytes) and runs synchronously in the browser,
- * which means live mode works without any server or API key.
+ * linear backoff to bigrams and unigrams, plus a repetition penalty like the
+ * one real inference stacks expose. The training corpus is baked in: a set of
+ * hand-written sentences plus several hundred more generated combinatorially
+ * from sentence templates at startup, so continuations branch in many
+ * directions instead of collapsing back into a few memorised lines. It runs
+ * synchronously in the browser, which means live mode works without any
+ * server or API key. (It is deliberately a miniature: an n-gram model, not a
+ * transformer — see the in-game notes on what is simplified.)
  *
  * Output tokens carry their own leading whitespace/punctuation the way the
  * game expects (matches the existing token renderer).
@@ -63,6 +66,89 @@ do not believe every unlikely answer with high confidence.
 the first token is easy, the rest is a loop.
 `.trim();
 
+/** Deterministic RNG for corpus generation (same sentences every load). */
+function mulberry(seed: number) {
+  return () => {
+    seed |= 0;
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+const NAMES = ["Maya", "Leo", "Ana", "Tom", "Priya", "Jonas", "Sara", "Kenji", "Lucy", "Omar", "Nina", "Felix", "Rosa", "Ben", "Ivy", "Daniel", "Eva", "Hugo", "Lena", "Marcus", "Tara", "Sam", "Noor", "Elif"];
+const PLACES = ["library", "garden", "station", "market", "kitchen", "workshop", "hill", "village", "terrace", "airport", "bookshop", "lighthouse", "meadow", "harbour", "studio", "bakery"];
+const OBJECTS = ["wooden box", "blue notebook", "brass key", "paper map", "warm coat", "small camera", "canvas bag", "glass bottle", "folded letter", "silver spoon", "painted stone", "heavy book", "fresh bread", "tiny compass", "red umbrella", "old photograph", "wooden spoon", "striped scarf"];
+const ADJECTIVES = ["quiet", "bright", "small", "old", "warm", "narrow", "golden", "sleepy", "polished", "distant"];
+const NOUNS = ["river", "path", "window", "garden", "train", "lantern", "bridge", "meadow", "kitchen", "harbour", "forest", "tower"];
+const PAST_TRANSITIVE = ["lifted", "moved", "opened", "carried", "noticed", "wrapped", "closed", "polished", "hid", "showed"];
+const PAST_INTRANSITIVE = ["wandered", "walked", "hurried", "drifted", "returned", "strolled", "climbed", "waited"];
+const CODE_VARS = ["list", "cache", "counter", "queue", "index", "result", "buffer", "token", "score", "stack"];
+const CODE_VERBS = ["print", "return", "count", "sort", "check", "store", "fetch", "empty"];
+
+let _generated: string[] | null = null;
+
+/**
+ * Several hundred extra training sentences built from templates. The point is
+ * not that any one sentence is special — it is that the combinations are
+ * numerous, so conditioning on the player's picks leads somewhere new each
+ * run instead of funnelling back into one of a handful of memorised lines.
+ */
+export function generatedCorpus(): string[] {
+  if (_generated) return _generated;
+  const rng = mulberry(0xc0ffee);
+  const pick = <T,>(arr: readonly T[]) => arr[Math.floor(rng() * arr.length)];
+  const lines: string[] = [];
+  const seen = new Set<string>();
+  const add = (s: string) => {
+    if (!seen.has(s)) {
+      seen.add(s);
+      lines.push(s);
+    }
+  };
+  while (lines.length < 420) {
+    const name = pick(NAMES);
+    const name2 = pick(NAMES);
+    const obj = pick(OBJECTS);
+    const place = pick(PLACES);
+    const place2 = pick(PLACES);
+    const adj = pick(ADJECTIVES);
+    const noun = pick(NOUNS);
+    switch (Math.floor(rng() * 9)) {
+      case 0:
+        add(`${name} carried the ${obj} to the ${place} and set it down near the ${place2}.`);
+        break;
+      case 1:
+        add(`When the ${adj} ${noun} came into view, ${name} ${pick(PAST_TRANSITIVE)} the ${obj} and smiled.`);
+        break;
+      case 2:
+        add(`The ${adj} ${noun} ${pick(PAST_INTRANSITIVE)} slowly past the ${place} before nightfall.`);
+        break;
+      case 3:
+        add(`In the ${pick(["morning", "evening", "afternoon"])}, ${name} ${pick(PAST_TRANSITIVE)} the ${obj} in the ${place}.`);
+        break;
+      case 4:
+        add(`${name} told ${name2} about the ${obj} and the ${place} beyond the ${pick(NOUNS)}.`);
+        break;
+      case 5:
+        add(`After supper, ${name} ${pick(PAST_TRANSITIVE)} the ${obj}, then ${pick(PAST_INTRANSITIVE)} home through the ${adj} street.`);
+        break;
+      case 6:
+        add(`Meanwhile, ${name2} ${pick(PAST_TRANSITIVE)} a ${pick(OBJECTS)} and left it by the ${place2}.`);
+        break;
+      case 7:
+        add(`${pick(CODE_VERBS)} the ${pick(CODE_VARS)} and print the ${pick(CODE_VARS)} for the ${pick(CODE_VARS)}.`);
+        break;
+      default:
+        add(`if the ${pick(CODE_VARS)} is empty, return the first ${pick(CODE_VARS)} from the ${pick(CODE_VARS)}.`);
+        break;
+    }
+  }
+  _generated = lines;
+  return lines;
+}
+
 /**
  * Tokenizer: splits into word pieces that roughly match the game's display:
  * leading space stays attached to the word, punctuation is its own piece.
@@ -110,6 +196,10 @@ class Model {
   triTypes = new Map<string, number>();
   total = 0;
   vocab = new Set<string>();
+  /** Tokens that follow sentence-ending punctuation, for starting a fresh
+   *  sentence after "." (with their leading space, as in real vocabularies). */
+  afterPeriod = new Map<string, number>();
+  afterPeriodTotal = 0;
 
   add(tokens: string[]) {
     const seq = [NGRAM_START, NGRAM_START, ...tokens, NGRAM_END];
@@ -117,6 +207,11 @@ class Model {
       const w = seq[i];
       this.vocab.add(w);
       this.total++;
+      const prev = seq[i - 1];
+      if ((prev === "." || prev === "!" || prev === "?") && w !== NGRAM_END && w !== NGRAM_START) {
+        this.afterPeriod.set(w, (this.afterPeriod.get(w) ?? 0) + 1);
+        this.afterPeriodTotal++;
+      }
       this.uni.set(w, (this.uni.get(w) ?? 0) + 1);
       const b = key([seq[i - 1]]);
       const bmap = this.bi.get(b) ?? new Map<string, number>();
@@ -167,6 +262,36 @@ class Model {
       if (/^(the|a|and|of|to|,|\.|is|was|in|on|it|I|you)$/.test(s.token.trim())) s.p *= 1.15;
     };
     scores.forEach(boost);
+    // Repetition penalty, as in real inference stacks: a token that would
+    // repeat the last token or a recent token is discounted, and one that
+    // would repeat an earlier three-token sequence is excluded outright.
+    // Without this a tiny model
+    // falls into loops ("…the first ten integers. the first ten integers…")
+    // that make Live mode feel canned.
+    const norm = (t: string) => t.trim().toLowerCase();
+    const nb = norm(b);
+    const recent3 = clean.slice(-3).map(norm);
+    const recent6 = clean.slice(-6).map(norm);
+    const seenTri = new Set<string>();
+    for (let i = 2; i < clean.length; i++) seenTri.add(`${norm(clean[i - 2])} ${norm(clean[i - 1])} ${norm(clean[i])}`);
+    const triPrefix = `${norm(a)} ${nb}`;
+    for (const s of scores) {
+      const w = norm(s.token);
+      if (!w) continue;
+      if (w === nb) s.p *= 0.06;
+      else if (recent3.includes(w)) s.p *= 0.62;
+      else if (recent6.includes(w)) s.p *= 0.85;
+      if (seenTri.has(`${triPrefix} ${w}`)) s.p = 0;
+    }
+    // Sentence boundary: after ".", real text starts a capitalised token, not
+    // whatever mid-sentence word is most frequent overall. Score candidates
+    // by how often they actually follow sentence-ending punctuation.
+    if (nb === "." || nb === "!" || nb === "?") {
+      for (const s of scores) {
+        if (/^[A-Z]/.test(s.token.trim())) s.p = (this.afterPeriod.get(s.token) ?? 0) / Math.max(1, this.afterPeriodTotal) + s.p * 0.01;
+        else s.p *= 0.02;
+      }
+    }
     scores.sort((x, y) => y.p - x.p);
     const top = scores.slice(0, n);
     const sum = top.reduce((s, v) => s + v.p, 0) || 1;
@@ -178,30 +303,35 @@ let _model: Model | null = null;
 export function model() {
   if (_model) return _model;
   const m = new Model();
+  const train = (line: string) => {
+    m.add(tokenize(line));
+    // Also train the line as a continuation after ".", so sentence-start
+    // tokens take their spaced forms (" After", " Maya") — the way they
+    // would appear mid-stream in a real vocabulary.
+    m.add(tokenize(`. ${line}`));
+  };
   for (const line of CORPUS.split("\n")) {
     const t = line.trim();
-    if (t) m.add(tokenize(t));
+    if (t) train(t);
   }
-  // Also add a small set of single-word starts so the opening prompt can be short.
-  for (const word of ["the", "a", "I", "she", "he", "when", "if", "for", "return", "in"]) {
-    m.add([word]);
-  }
+  for (const line of generatedCorpus()) train(line);
   _model = m;
   return m;
 }
 
-/** Picks a short seed sentence (3–4 tokens rendered) to start a live run. */
+/**
+ * Picks a short seed prompt (2–3 tokens) to start a live run. Drawn from the
+ * whole corpus — hand-written and generated lines alike — so runs rarely
+ * start the same way twice.
+ */
 export function randomSeed(rand: () => number): string[] {
-  const seeds = [
-    ["the cat", " sat", " on"],
-    ["I walk", " to", " the"],
-    ["when it", " rains", ","],
-    ["return", " the", " first"],
-    ["attention", " lets", " a"],
-    ["the model", " predicts", " the"],
-    ["she open", "ed", " the"],
-    ["for i", " in", " range"],
-    ["if", " the key", " is"],
-  ];
-  return seeds[Math.floor(rand() * seeds.length)];
+  const pool = [...CORPUS.split("\n").map((t) => t.trim()).filter(Boolean), ...generatedCorpus()].filter(
+    (line) => /^[A-Z]/.test(line) && tokenize(line).length >= 5,
+  );
+  const line = pool[Math.floor(rand() * pool.length)] ?? "The cat sat on the mat.";
+  const toks = tokenize(line);
+  const n = 2 + Math.floor(rand() * 2);
+  const seed = toks.slice(0, Math.min(n, toks.length));
+  while (seed.length > 1 && !/[A-Za-z0-9]$/.test(seed[seed.length - 1])) seed.pop();
+  return seed;
 }
