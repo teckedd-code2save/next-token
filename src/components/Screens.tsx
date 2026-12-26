@@ -1,0 +1,304 @@
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import type { Snapshot } from "../game/engine";
+import { getLevel, LEVELS } from "../game/levels";
+import { cn } from "../utils/cn";
+import { ContextLine } from "./Hud";
+
+function Primary({ children, onClick, wait = 0 }: { children: ReactNode; onClick: () => void; wait?: number }) {
+  const ref = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (window.matchMedia("(pointer: coarse)").matches) return;
+    const t = setTimeout(() => ref.current?.focus({ preventScroll: true }), wait);
+    return () => clearTimeout(t);
+  }, [wait]);
+  return (
+    <button
+      ref={ref}
+      type="button"
+      onClick={onClick}
+      className="min-h-14 rounded-xl bg-ink px-7 text-xl font-extrabold text-white hover:bg-sun hover:text-ink active:translate-y-px"
+    >
+      {children}
+    </button>
+  );
+}
+
+function Secondary({ children, onClick }: { children: ReactNode; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="min-h-14 rounded-xl border-2 border-ink px-5 text-lg font-bold hover:bg-ink hover:text-white active:translate-y-px"
+    >
+      {children}
+    </button>
+  );
+}
+
+function Key({ children }: { children: ReactNode }) {
+  return <kbd className="inline-grid h-7 min-w-7 place-items-center rounded-md border-2 border-ink px-1.5 font-sans text-sm font-bold">{children}</kbd>;
+}
+
+function Controls({ touch }: { touch: boolean }) {
+  const rows: [string, ReactNode][] = touch
+    ? [
+        ["Change lane", "Swipe left or right, or tap a side"],
+        ["Jump", "Swipe up"],
+        ["Duck", "Swipe down"],
+      ]
+    : [
+        ["Change lane", <><Key>←</Key> <Key>→</Key> or <Key>A</Key> <Key>D</Key></>],
+        ["Jump", <><Key>↑</Key> or <Key>Space</Key></>],
+        ["Duck", <><Key>↓</Key> or <Key>S</Key></>],
+        ["Pause, sound", <><Key>P</Key> <Key>M</Key></>],
+      ];
+  return (
+    <dl className="grid grid-cols-[auto_1fr] items-center gap-x-5 gap-y-2 text-base">
+      {rows.map(([k, v]) => (
+        <div key={k} className="contents">
+          <dt className="font-bold">{k}</dt>
+          <dd>{v}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+function ModePill({ active, onClick, icon, title, sub }: { active: boolean; onClick: () => void; icon: ReactNode; title: string; sub: string }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={cn(
+        "flex flex-1 flex-col items-start gap-1 rounded-xl border-2 p-3 text-left transition",
+        active ? "border-ink bg-sun" : "border-ink/25 hover:border-ink/60",
+      )}
+      aria-pressed={active}
+    >
+      <div className="flex items-center gap-2 text-lg font-extrabold">{icon}{title}</div>
+      <div className="text-sm leading-snug font-semibold text-balance">{sub}</div>
+    </button>
+  );
+}
+
+export function TitleScreen({
+  best,
+  unlocked,
+  touch,
+  onStart,
+  onLive,
+}: {
+  best: number;
+  unlocked: number;
+  touch: boolean;
+  onStart: (level: number) => void;
+  onLive: () => void;
+}) {
+  const next = Math.min(unlocked, LEVELS.length - 1);
+  const [mode, setMode] = useState<"classic" | "live">("classic");
+  return (
+    <main className="absolute inset-x-0 bottom-0 top-[34%] overflow-y-auto bg-white landscape:inset-y-0 landscape:right-auto landscape:w-[min(27rem,48vw)]">
+      <div className="flex min-h-full flex-col gap-5 p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:gap-6 sm:p-8">
+        <div>
+          <h1 className="wide text-5xl leading-[0.92] font-black tracking-tight sm:text-6xl">
+            Next
+            <br />
+            Token
+          </h1>
+          <p className="mt-4 max-w-[38ch] text-lg leading-snug">
+            You are a piece of text inside a language model. Run the whole network, come out as one new token, then go around again.
+          </p>
+        </div>
+
+        <div role="group" aria-label="Game mode" className="flex gap-2">
+          <ModePill
+            active={mode === "classic"}
+            onClick={() => setMode("classic")}
+            icon={<span aria-hidden>📖</span>}
+            title="Classic"
+            sub="Hand-designed levels that teach how inference works."
+          />
+          <ModePill
+            active={mode === "live"}
+            onClick={() => setMode("live")}
+            icon={<span aria-hidden>✨</span>}
+            title="Live"
+            sub="Real autoregressive predictions — you steer what gets written."
+          />
+        </div>
+
+        {mode === "classic" ? (
+          <>
+            <div className="flex flex-wrap items-center gap-x-5 gap-y-3">
+              <Primary onClick={() => onStart(next)}>{next === 0 ? "Play" : `Play level ${next + 1}`}</Primary>
+              {best > 0 && (
+                <div className="leading-tight">
+                  <div className="text-sm font-semibold">Best score</div>
+                  <div className="text-2xl font-extrabold">{best.toLocaleString("en-US")}</div>
+                </div>
+              )}
+            </div>
+            <Controls touch={touch} />
+            <p className="text-base leading-snug">
+              White helps you. <span className="rounded-[4px] bg-ink px-1.5 py-0.5 font-bold text-white">Black</span> breaks your coherence. Lose all four bars and the
+              run ends.
+            </p>
+            <nav aria-label="Levels" className="mt-auto">
+              <ol className="divide-y-2 divide-ink/10 border-y-2 border-ink/10">
+                {LEVELS.map((l, i) => {
+                  const open = i <= unlocked;
+                  return (
+                    <li key={l.name}>
+                      <button
+                        type="button"
+                        disabled={!open}
+                        onClick={() => onStart(i)}
+                        className={cn(
+                          "flex min-h-11 w-full items-center gap-3 px-1 text-left text-base font-bold",
+                          open ? "hover:bg-sun" : "cursor-not-allowed text-ink/60",
+                        )}
+                      >
+                        <span className="w-4">{i + 1}</span>
+                        <span className="flex-1">{l.name}</span>
+                        {!open && <span className="text-sm font-semibold">Locked</span>}
+                      </button>
+                    </li>
+                  );
+                })}
+              </ol>
+            </nav>
+          </>
+        ) : (
+          <>
+            <div className="flex flex-wrap items-center gap-x-5 gap-y-3">
+              <Primary onClick={onLive}>Start live run</Primary>
+              {best > 0 && (
+                <div className="leading-tight">
+                  <div className="text-sm font-semibold">Best score</div>
+                  <div className="text-2xl font-extrabold">{best.toLocaleString("en-US")}</div>
+                </div>
+              )}
+            </div>
+            <p className="text-base leading-snug">
+              The gates at the Sample stage come from a real, small language model running in your browser. Every run is different, and the tokens you pick change what
+              comes next. Server-side predictions with a larger model activate when an <code className="rounded bg-ink/10 px-1">OPENAI_API_KEY</code> is configured.
+            </p>
+            <Controls touch={touch} />
+            <div className="rounded-xl bg-sun/60 p-4 text-sm leading-snug font-semibold">
+              Aim to build a six-token sentence. You lose coherence when you pick an improbable token or hit a black block.
+            </div>
+          </>
+        )}
+      </div>
+    </main>
+  );
+}
+
+function Panel({ children, label }: { children: ReactNode; label: string }) {
+  return (
+    <div className="absolute inset-0 grid place-items-center overflow-y-auto p-4">
+      <section role="dialog" aria-label={label} className="drop flex w-full max-w-lg flex-col gap-5 rounded-2xl bg-white p-6 sm:p-8">
+        {children}
+      </section>
+    </div>
+  );
+}
+
+const H2 = ({ children }: { children: ReactNode }) => (
+  <h2 className="wide text-3xl leading-none font-black tracking-tight text-balance sm:text-4xl">{children}</h2>
+);
+
+export function PauseScreen({
+  s,
+  touch,
+  onResume,
+  onRestart,
+  onQuit,
+}: {
+  s: Snapshot;
+  touch: boolean;
+  onResume: () => void;
+  onRestart: () => void;
+  onQuit: () => void;
+}) {
+  const title = s.mode === "live" ? "Live run" : `Level ${s.levelIndex + 1}: ${getLevel(s.levelIndex).level.name}`;
+  return (
+    <Panel label="Paused">
+      <H2>Paused</H2>
+      <p className="text-lg">{title}</p>
+      <Controls touch={touch} />
+      <div className="flex flex-wrap gap-3">
+        <Primary onClick={onResume}>Resume</Primary>
+        <Secondary onClick={onRestart}>Restart</Secondary>
+        <Secondary onClick={onQuit}>Quit to menu</Secondary>
+      </div>
+    </Panel>
+  );
+}
+
+function Stats({ rows }: { rows: [string, string][] }) {
+  return (
+    <dl className="grid grid-cols-3 gap-4">
+      {rows.map(([k, v]) => (
+        <div key={k}>
+          <dt className="text-sm font-semibold">{k}</dt>
+          <dd className="narrow text-2xl font-extrabold sm:text-3xl">{v}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+export function ClearScreen({ s, onNext, onQuit }: { s: Snapshot; onNext: () => void; onQuit: () => void }) {
+  const wrong = s.output.filter((o) => !o.ok).length;
+  const isLive = s.mode === "live";
+  const lesson = isLive
+    ? "In live mode you were steering a real language model. Unlikely picks still count as choices — the model has to keep going from them."
+    : getLevel(s.levelIndex).level.lesson;
+  const nextLabel = isLive ? "Play another live run" : s.levelIndex + 1 === LEVELS.length ? "Keep going, faster" : `Play level ${s.levelIndex + 2}`;
+  return (
+    <Panel label="Run complete">
+      <H2>{wrong === 0 ? "Sequence complete" : "Complete, with some invention"}</H2>
+      <div>
+        <ContextLine s={s} className="text-xl leading-relaxed sm:text-2xl" />
+        {wrong > 0 && <p className="mt-2 text-base">Black tokens were unlikely picks. The model has to carry on from them anyway.</p>}
+      </div>
+      <Stats
+        rows={[
+          ["Score", s.score.toLocaleString("en-US")],
+          ["Right gates", `${s.choices.right} of ${s.choices.total}`],
+          ["Bonus", `+${s.bonus.toLocaleString("en-US")}`],
+        ]}
+      />
+      <p className="text-lg leading-snug">{lesson}</p>
+      <div className="flex flex-wrap gap-3">
+        <Primary onClick={onNext} wait={800}>{nextLabel}</Primary>
+        <Secondary onClick={onQuit}>Main menu</Secondary>
+      </div>
+    </Panel>
+  );
+}
+
+export function OverScreen({ s, best, isBest, onRetry, onQuit }: { s: Snapshot; best: number; isBest: boolean; onRetry: () => void; onQuit: () => void }) {
+  const label = s.mode === "live" ? "Another live run" : `Retry level ${s.levelIndex + 1}`;
+  return (
+    <Panel label="Run over">
+      <H2>Coherence lost</H2>
+      <ContextLine s={s} className="text-xl leading-relaxed sm:text-2xl" />
+      <Stats
+        rows={[
+          ["Score", s.score.toLocaleString("en-US")],
+          [isBest ? "New best" : "Best", best.toLocaleString("en-US")],
+          ["Right gates", `${s.choices.right} of ${s.choices.total}`],
+        ]}
+      />
+      <p className="text-lg leading-snug">
+        {s.mode === "live" ? "Retry starts a fresh live run with a new seed." : `Retrying puts you back at the start of level ${s.levelIndex + 1} with the score you had there.`}
+      </p>
+      <div className="flex flex-wrap gap-3">
+        <Primary onClick={onRetry} wait={800}>{label}</Primary>
+        <Secondary onClick={onQuit}>Main menu</Secondary>
+      </div>
+    </Panel>
+  );
+}
