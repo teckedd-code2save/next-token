@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import type { Snapshot } from "../game/engine";
+import type { GateLogEntry, Snapshot } from "../game/engine";
 import { getLiveLevel, LIVE_LEVELS } from "../game/liverun";
 import { getLevel, LEVELS } from "../game/levels";
 import { cn } from "../utils/cn";
@@ -195,7 +195,7 @@ export function TitleScreen({
             </div>
             <p className="text-base leading-snug">
               The gates at the Sample stage come from a small 4-gram language model running entirely in your browser — no server, no key, no cost. It predicts
-              the next token from the tokens so far, your pick is fed back in, and the sentence is written live, token by token. Each level is longer, faster
+              the next token from the tokens so far, your pick is fed back in, and the sentence is written live, token by token. Sampling picks each token; generation is the whole loop repeating, one token at a time. Each level is longer, faster
               and more crowded than the last.
             </p>
             <Controls touch={touch} />
@@ -388,6 +388,76 @@ function PublishScore({ s, playerName, onPlayerName, onPublish, publishState, pu
   );
 }
 
+const GATE_KIND_LABEL: Record<GateLogEntry["kind"], string> = {
+  tokenize: "Tokenize",
+  attend: "Attend",
+  sample: "Sample",
+};
+
+const GATE_KIND_NOTE: Record<GateLogEntry["kind"], string> = {
+  tokenize: "Wrong split of the text into pieces.",
+  attend: "Attended to the wrong earlier word.",
+  sample: "Unlikely token — the top pick was different.",
+};
+
+/** Probability label like " (54%)" when the gate carried real probabilities. */
+function pctLabel(weights: number[], i: number): string {
+  const clean = weights.map((w) => (Number.isFinite(w) ? w : 0));
+  const total = clean.reduce((a, b) => a + b, 0);
+  if (total < 0.5 || total > 1.5 || !clean[i]) return "";
+  return ` (${Math.round((clean[i] / total) * 100)}%)`;
+}
+
+/** Every gate the player got wrong, in the order it happened — the debrief
+ *  on both end screens, most useful on a failed run. Falls back to the
+ *  output-token list if a run has no gate log. */
+function MistakeReview({ s }: { s: Snapshot }) {
+  const gates = s.recording?.gates ?? [];
+  const missed = gates.filter((g) => g.picked !== g.correct);
+  const wrongOutput = s.output.filter((o) => !o.ok);
+  if (missed.length === 0 && wrongOutput.length === 0) {
+    if (gates.length === 0) return null;
+    return (
+      <section aria-label="Gate review" className="rounded-xl bg-ink/5 p-4">
+        <h3 className="text-sm font-extrabold tracking-wide">{s.phase === "over" ? "NO GATE MISTAKES" : "PERFECT GATES"}</h3>
+        <p className="mt-1 text-base leading-snug font-semibold">
+          {s.phase === "over"
+            ? "Your token choices were right — the black blocks ended this run."
+            : "Every gate matched the model's top choice."}
+        </p>
+      </section>
+    );
+  }
+  return (
+    <section aria-label="What went wrong" className="rounded-xl bg-ink/5 p-4">
+      <h3 className="text-sm font-extrabold tracking-wide">WHAT WENT WRONG</h3>
+      <ol className="mt-2 flex flex-col gap-2.5 text-base">
+        {missed.map((g, i) => (
+          <li key={`${g.kind}-${i}`} className="leading-snug">
+            <span className="font-extrabold">{GATE_KIND_LABEL[g.kind]}</span>
+            <span className="font-semibold text-ink/55"> — {g.ask}</span>
+            <div className="font-semibold">
+              You picked <span className="font-extrabold">“{g.labels[g.picked] ?? "?"}”{pctLabel(g.weights, g.picked)}</span> — best was{" "}
+              <span className="font-extrabold">“{g.labels[g.correct] ?? "?"}”{pctLabel(g.weights, g.correct)}</span>.
+            </div>
+            <div className="text-sm font-semibold text-ink/60">{GATE_KIND_NOTE[g.kind]}</div>
+          </li>
+        ))}
+        {missed.length === 0 &&
+          wrongOutput.map((o, i) => (
+            <li key={`out-${i}`} className="leading-snug">
+              <span className="font-extrabold">Sample</span>
+              <div className="font-semibold">
+                You picked <span className="font-extrabold">“{o.text}”</span> — best was <span className="font-extrabold">“{o.expected}”</span>.
+              </div>
+              <div className="text-sm font-semibold text-ink/60">{GATE_KIND_NOTE.sample}</div>
+            </li>
+          ))}
+      </ol>
+    </section>
+  );
+}
+
 function Panel({ children, label }: { children: ReactNode; label: string }) {
   return (
     <div className="absolute inset-0 grid place-items-center overflow-y-auto p-4">
@@ -469,6 +539,7 @@ export function ClearScreen({ s, onNext, onReplay, onQuit, ...publish }: { s: Sn
           ["Bonus", `+${s.bonus.toLocaleString("en-US")}`],
         ]}
       />
+      <MistakeReview s={s} />
       <p className="text-lg leading-snug">{lesson}</p>
       <PublishScore s={s} {...publish} />
       <div className="flex flex-wrap gap-3">
@@ -493,6 +564,7 @@ export function OverScreen({ s, best, isBest, onRetry, onReplay, onQuit, ...publ
           ["Right gates", `${s.choices.right} of ${s.choices.total}`],
         ]}
       />
+      <MistakeReview s={s} />
       <p className="text-lg leading-snug">
         {s.mode === "live" ? `Retrying puts you back at the start of live level ${s.levelIndex + 1} with the score you had there, and a fresh seed.` : `Retrying puts you back at the start of level ${s.levelIndex + 1} with the score you had there.`}
       </p>
