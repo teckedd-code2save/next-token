@@ -18,11 +18,21 @@ Two modes:
   sentence you build is never written down anywhere in advance. Each live
   stage ends with its own lesson.
 
-It is a faithful miniature, not a full transformer: one pass stands in for
-dozens of layers and many attention heads, the prompt is replayed each pass
-instead of read from a KV cache, and taking the top token is greedy decoding
-where real systems often sample (temperature/top-p). The HUD labels prefill
-(the prompt, processed together) versus decode (one new token at a time).
+**Accurate description:** a 3D browser runner in which you are a token
+passing through a language model's inference pipeline — tokenize, embed,
+attend, transform, sample, append — and looping around again, one generated
+token per pass. *Sampling* is only the choosing step at the end of each pass
+(pick from the model's probability distribution; the top pick is greedy
+decoding); *generation* is the whole loop repeating. Classic mode hand-authors
+its levels to teach each stage; Live mode generates its text for real,
+autoregressively, from the in-browser 4-gram model, so your picks literally
+write the next tokens. It is a faithful miniature, not a full transformer:
+one pass stands in for dozens of layers and many attention heads, the prompt
+is replayed each pass instead of read from a KV cache, and the HUD labels
+prefill (the prompt, processed together) versus decode (one new token at a
+time). Finished runs publish to a shared global leaderboard; the owner's
+analytics stay private. Keyboard and touch controls, synthesized audio, no
+accounts, no server costs to the player.
 
 Live Mode has seven stages that get harder — longer sentences, higher speed,
 more obstacles, moving walls, and probability hints that fade away:
