@@ -6,6 +6,7 @@ import { getLiveLevel } from "./game/liverun";
 import { randomSeed } from "./game/livemodel";
 import { cn } from "./utils/cn";
 import { track } from "./utils/analytics";
+import { loadBoard, recordRun, type RunEntry } from "./utils/leaderboard";
 
 const KEYS: Record<string, Action> = {
   ArrowLeft: "left",
@@ -43,6 +44,10 @@ export default function App() {
   const swipe = useRef<{ id: number; x: number; y: number; used: boolean } | null>(null);
   const startedAt = useRef(0);
   const gatesSinceStart = useRef(0);
+  /** Monotonic id per started run, so the leaderboard records each run once
+   *  even though the clear/over effect re-fires on snapshot changes. */
+  const runSeq = useRef(0);
+  const boardRecordedFor = useRef(-1);
 
   const [s, setS] = useState<Snapshot | null>(null);
   const [failed, setFailed] = useState(false);
@@ -52,6 +57,7 @@ export default function App() {
   const [isBest, setIsBest] = useState(false);
   const [unlocked, setUnlocked] = useState(() => load("nt-unlocked"));
   const [liveUnlocked, setLiveUnlocked] = useState(() => load("nt-live-unlocked"));
+  const [board, setBoard] = useState<RunEntry[]>(() => loadBoard());
 
   useEffect(() => {
     let dead = false;
@@ -103,6 +109,19 @@ export default function App() {
       save("nt-live-unlocked", levelIndex + 1);
       setLiveUnlocked(levelIndex + 1);
     }
+    if (boardRecordedFor.current !== runSeq.current) {
+      boardRecordedFor.current = runSeq.current;
+      setBoard(
+        recordRun({
+          score,
+          mode,
+          levelIndex,
+          right: s?.choices.right ?? 0,
+          total: s?.choices.total ?? 0,
+          date: Date.now(),
+        }),
+      );
+    }
     const duration = Math.max(1, Math.round((performance.now() - startedAt.current) / 1000));
     track(phase === "clear" ? "run_complete" : "run_over", {
       mode,
@@ -113,11 +132,15 @@ export default function App() {
       right: s?.choices.right ?? 0,
       total: s?.choices.total ?? 0,
       isBest: isBestNow,
+      passes: s?.passes ?? 0,
+      tokens: s?.output?.length ?? 0,
+      liveMs: s?.liveMs ?? 0,
     });
   }, [phase, score, levelIndex, mode, s]);
 
   const startClassic = useCallback((l: number) => {
     setIsBest(false);
+    runSeq.current++;
     startedAt.current = performance.now();
     gatesSinceStart.current = 0;
     levelStartScore.current = 0;
@@ -129,6 +152,7 @@ export default function App() {
    *  (carried over from the previous live level, or the retry baseline). */
   const startLive = useCallback((l: number, carryScore = 0) => {
     setIsBest(false);
+    runSeq.current++;
     startedAt.current = performance.now();
     gatesSinceStart.current = 0;
     levelStartScore.current = carryScore;
@@ -136,6 +160,14 @@ export default function App() {
     const seed = randomSeed(Math.random);
     engine.current?.startLive(seed, carryScore, getLiveLevel(l).passes, l);
   }, []);
+
+  /** Replay the just-finished run under the hood (same recording). */
+  const startReplay = useCallback(() => {
+    const rec = s?.recording;
+    if (!rec) return;
+    track("replay_open", { mode: rec.mode, levelIndex: rec.levelIndex, passes: rec.passes });
+    engine.current?.startReplay(rec);
+  }, [s]);
 
   const toggleMute = useCallback(() => {
     setMuted((m) => {
@@ -184,7 +216,7 @@ export default function App() {
     if (s.choices.total > gatesSinceStart.current) {
       const delta = s.choices.total - gatesSinceStart.current;
       gatesSinceStart.current = s.choices.total;
-      if (delta > 0) track("gate_resolved", { mode, levelIndex, stage: s.stage, right: s.choices.right, total: s.choices.total });
+      if (delta > 0) track("gate_resolved", { mode, levelIndex, stage: s.stage, right: s.choices.right, total: s.choices.total, liveMs: s.liveMs });
     }
   }, [s, mode]);
 
@@ -229,8 +261,17 @@ export default function App() {
         <canvas ref={canvas} className="absolute inset-0 size-full" aria-label="Game view" />
       </div>
 
-      {title && <TitleScreen best={best} unlocked={unlocked} liveUnlocked={liveUnlocked} touch={touch} onStart={startClassic} onLive={(l) => startLive(l)} />}
-      {s && phase === "play" && <Hud s={s} touch={touch} muted={muted} onMute={toggleMute} onPause={() => engine.current?.pause()} />}
+      {title && <TitleScreen best={best} unlocked={unlocked} liveUnlocked={liveUnlocked} board={board} touch={touch} onStart={startClassic} onLive={(l) => startLive(l)} />}
+      {s && (phase === "play" || phase === "replay") && <Hud s={s} touch={touch} muted={muted} onMute={toggleMute} onPause={() => engine.current?.pause()} />}
+      {s && phase === "replay" && (
+        <button
+          type="button"
+          onClick={() => engine.current?.demo()}
+          className="absolute right-4 bottom-4 z-10 min-h-11 rounded-xl border-2 border-ink bg-white px-5 text-lg font-bold hover:bg-ink hover:text-white active:translate-y-px"
+        >
+          Exit replay
+        </button>
+      )}
       {s && phase === "pause" && (
         <PauseScreen
           s={s}
@@ -241,10 +282,10 @@ export default function App() {
         />
       )}
       {s && phase === "clear" && (
-        <ClearScreen s={s} onNext={() => (s.mode === "live" ? startLive(levelIndex + 1, score) : startClassic(levelIndex + 1))} onQuit={quit} />
+        <ClearScreen s={s} onNext={() => (s.mode === "live" ? startLive(levelIndex + 1, score) : startClassic(levelIndex + 1))} onReplay={startReplay} onQuit={quit} />
       )}
       {s && phase === "over" && (
-        <OverScreen s={s} best={best} isBest={isBest} onRetry={() => (s.mode === "live" ? startLive(levelIndex, levelStartScore.current) : startClassic(levelIndex))} onQuit={quit} />
+        <OverScreen s={s} best={best} isBest={isBest} onRetry={() => (s.mode === "live" ? startLive(levelIndex, levelStartScore.current) : startClassic(levelIndex))} onReplay={startReplay} onQuit={quit} />
       )}
     </div>
   );

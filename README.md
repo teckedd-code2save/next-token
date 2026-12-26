@@ -9,8 +9,9 @@ Two modes:
 - **Classic** — hand-designed levels that each teach one piece of how
   inference works, with lessons on the results screen.
 - **Live** — real autoregressive next-token prediction from a small language
-  model that runs entirely in your browser (a trigram model with backoff and
-  a repetition penalty, trained on a few hundred baked-in sentences). No
+  model that runs entirely in your browser (a 4-gram model with backoff to
+  trigrams, bigrams and unigrams, plus a repetition penalty, trained on
+  ~700 baked-in sentences). No
   server, no API key, no cost: the gates at the Sample stage are the model's
   candidates with their probabilities (the top token plus two sampled from
   the next ranks), the token you pick is fed back as the next input, and the
@@ -28,17 +29,29 @@ more obstacles, moving walls, and probability hints that fade away:
 
 | Level | Name | Tokens |
 | --- | --- | --- |
-| 1 | First words | 4 |
-| 2 | Longer sentences | 5 |
-| 3 | Quick steps | 6 |
-| 4 | Crowded track | 6 |
-| 5 | Full speed | 7 |
-| 6 | Long haul | 8 |
-| 7 | No brakes | 8 |
+| 1 | First words | 6 |
+| 2 | Longer sentences | 8 |
+| 3 | Quick steps | 10 |
+| 4 | Crowded track | 11 |
+| 5 | Full speed | 13 |
+| 6 | Long haul | 14 |
+| 7 | No brakes | 16 |
 
 After level 7 the last stage repeats at rising speed. Stages unlock as you
 clear them, and your score carries from one live level to the next. The same
 game loop, scoring and movement run in both modes.
+
+**Replay under the hood** — every end screen offers a replay of the run you
+just played: the identical track seed, your own gate picks (and, in Live,
+the exact candidate sets you were shown), played back slowly with narration
+on each gate — "you picked X, top was Y". One button is both the replay and
+the explanation.
+
+**Best runs** — the title screen keeps the ten best finished runs on this
+device (localStorage only; nothing leaves the browser). Owner-only
+operational analytics (run starts/completions, gates, passes, prediction
+latency) go to Vercel Analytics and are visible only in the owner's Vercel
+dashboard — no public leaderboard, accounts or player data.
 
 Built with React, Vite, Tailwind CSS and three.js. All audio and art is
 synthesized in code — no external assets, and the production build is a

@@ -1,12 +1,13 @@
 /**
  * A small, genuinely autoregressive language model for Next Token's Live mode.
  *
- * It uses a trigrams-over-wordpieces model with absolute discounting and
- * linear backoff to bigrams and unigrams, plus a repetition penalty like the
- * one real inference stacks expose. The training corpus is baked in: a set of
- * hand-written sentences plus several hundred more generated combinatorially
- * from sentence templates at startup, so continuations branch in many
- * directions instead of collapsing back into a few memorised lines. It runs
+ * It uses a 4-gram-over-wordpieces model with absolute discounting and
+ * linear backoff to trigrams, bigrams and unigrams, plus a repetition
+ * penalty like the one real inference stacks expose. The training corpus is
+ * baked in: a set of hand-written sentences plus several hundred more
+ * generated combinatorially from sentence templates at startup, so
+ * continuations branch in many directions instead of collapsing back into a
+ * few memorised lines. It runs
  * synchronously in the browser, which means live mode works without any
  * server or API key. (It is deliberately a miniature: an n-gram model, not a
  * transformer — see the in-game notes on what is simplified.)
@@ -107,7 +108,12 @@ export function generatedCorpus(): string[] {
       lines.push(s);
     }
   };
-  while (lines.length < 420) {
+  const ANIMALS = ["fox", "heron", "rabbit", "owl", "deer", "sparrow", "turtle", "badger", "lark", "otter"];
+  const GERUNDS = ["walking", "smiling", "hurrying", "looking up", "carrying the parcel"];
+  const TOPICS = ["Attention", "A tokenizer", "The cache", "A small model", "Each layer", "The sampler"];
+  const PREDICATES = ["lets a token look back", "splits text into pieces", "stores past keys and values", "writes one token at a time", "refines the hidden state", "turns scores into probabilities"];
+  const CLAUSES = ["every earlier word matters", "rare words need smaller pieces", "decoding would be slow", "the past shapes the future", "meaning builds step by step", "some tokens are simply likelier"];
+  while (lines.length < 700) {
     const name = pick(NAMES);
     const name2 = pick(NAMES);
     const obj = pick(OBJECTS);
@@ -115,7 +121,7 @@ export function generatedCorpus(): string[] {
     const place2 = pick(PLACES);
     const adj = pick(ADJECTIVES);
     const noun = pick(NOUNS);
-    switch (Math.floor(rng() * 9)) {
+    switch (Math.floor(rng() * 12)) {
       case 0:
         add(`${name} carried the ${obj} to the ${place} and set it down near the ${place2}.`);
         break;
@@ -140,8 +146,17 @@ export function generatedCorpus(): string[] {
       case 7:
         add(`${pick(CODE_VERBS)} the ${pick(CODE_VARS)} and print the ${pick(CODE_VARS)} for the ${pick(CODE_VARS)}.`);
         break;
-      default:
+      case 8:
         add(`if the ${pick(CODE_VARS)} is empty, return the first ${pick(CODE_VARS)} from the ${pick(CODE_VARS)}.`);
+        break;
+      case 9:
+        add(`The ${adj} ${pick(ANIMALS)} ${pick(PAST_INTRANSITIVE)} past the ${place} before the ${noun} woke.`);
+        break;
+      case 10:
+        add(`"Where is the ${obj}?" ${name} asked, ${pick(GERUNDS)} toward the ${place}.`);
+        break;
+      default:
+        add(`${pick(TOPICS)} ${pick(PREDICATES)} because ${pick(CLAUSES)}.`);
         break;
     }
   }
@@ -194,6 +209,16 @@ class Model {
   uni = new Map<string, number>();
   biTypes = new Map<string, number>(); // continuation types per bigram prefix
   triTypes = new Map<string, number>();
+  /** 4-gram counts: three-token context -> next token. This is the "smart"
+   *  layer: it can honour multi-word phrases ("left it by the…") that a
+   *  trigram can only approximate, and backs off to tri/bi/uni when unseen. */
+  quad = new Map<string, Map<string, number>>();
+  quadTypes = new Map<string, number>();
+  /** Per-context totals, precomputed in finalize() so prediction is O(1)
+   *  lookups instead of re-summing maps for every candidate word. */
+  biTotal = new Map<string, number>();
+  triTotal = new Map<string, number>();
+  quadTotal = new Map<string, number>();
   total = 0;
   vocab = new Set<string>();
   /** Tokens that follow sentence-ending punctuation, for starting a fresh
@@ -202,8 +227,8 @@ class Model {
   afterPeriodTotal = 0;
 
   add(tokens: string[]) {
-    const seq = [NGRAM_START, NGRAM_START, ...tokens, NGRAM_END];
-    for (let i = 2; i < seq.length; i++) {
+    const seq = [NGRAM_START, NGRAM_START, NGRAM_START, NGRAM_START, ...tokens, NGRAM_END];
+    for (let i = 4; i < seq.length; i++) {
       const w = seq[i];
       this.vocab.add(w);
       this.total++;
@@ -223,7 +248,29 @@ class Model {
       tmap.set(w, (tmap.get(w) ?? 0) + 1);
       if (!this.tri.has(t)) this.tri.set(t, tmap);
       this.triTypes.set(key([seq[i - 2], seq[i - 1]]), (this.triTypes.get(key([seq[i - 2], seq[i - 1]])) ?? 0) + (tmap.get(w) === 1 ? 1 : 0));
+      const qk = key([seq[i - 3], seq[i - 2], seq[i - 1]]);
+      const qmap = this.quad.get(qk) ?? new Map<string, number>();
+      const qNew = !qmap.has(w);
+      qmap.set(w, (qmap.get(w) ?? 0) + 1);
+      if (!this.quad.has(qk)) this.quad.set(qk, qmap);
+      if (qNew) this.quadTypes.set(qk, (this.quadTypes.get(qk) ?? 0) + 1);
     }
+  }
+
+  /** Precompute per-context totals after training (see totals note above). */
+  finalize() {
+    const totals = (m: Map<string, Map<string, number>>) => {
+      const out = new Map<string, number>();
+      for (const [k, inner] of m) {
+        let s = 0;
+        for (const v of inner.values()) s += v;
+        out.set(k, s);
+      }
+      return out;
+    };
+    this.biTotal = totals(this.bi);
+    this.triTotal = totals(this.tri);
+    this.quadTotal = totals(this.quad);
   }
 
   /** Absolute-discounted probability for a word given a bigram history. */
@@ -232,7 +279,8 @@ class Model {
     if (!map) return 0;
     const types = this.biTypes.get(prev) ?? map.size;
     const seen = map.get(w) ?? 0;
-    const totalForPrev = [...map.values()].reduce((a, b) => a + b, 0);
+    const totalForPrev = this.biTotal.get(key([prev])) ?? 0;
+    if (!totalForPrev) return 0;
     const lambda = (DISCOUNT * types) / totalForPrev;
     return Math.max(0, seen - DISCOUNT) / totalForPrev + lambda * (this.uni.get(w) ?? 0) / this.total;
   }
@@ -240,11 +288,25 @@ class Model {
   pTri(w: string, a: string, b: string) {
     const map = this.tri.get(key([a, b]));
     if (!map) return this.pBi(w, b);
-    const totalForPrev = [...map.values()].reduce((x, y) => x + y, 0);
+    const totalForPrev = this.triTotal.get(key([a, b])) ?? 0;
+    if (!totalForPrev) return this.pBi(w, b);
     const types = this.triTypes.get(key([a, b])) ?? map.size;
     const seen = map.get(w) ?? 0;
     const lambda = (DISCOUNT * types) / totalForPrev;
     return Math.max(0, seen - DISCOUNT) / totalForPrev + lambda * this.pBi(w, b);
+  }
+
+  /** 4-gram probability with backoff to the trigram (and below). */
+  pQuad(w: string, a: string, b: string, c: string) {
+    const k = key([a, b, c]);
+    const map = this.quad.get(k);
+    if (!map) return this.pTri(w, b, c);
+    const totalForPrev = this.quadTotal.get(k) ?? 0;
+    if (!totalForPrev) return this.pTri(w, b, c);
+    const types = this.quadTypes.get(k) ?? map.size;
+    const seen = map.get(w) ?? 0;
+    const lambda = (DISCOUNT * types) / totalForPrev;
+    return Math.max(0, seen - DISCOUNT) / totalForPrev + lambda * this.pTri(w, b, c);
   }
 
   predict(context: string[], n = 3): Candidate[] {
@@ -252,10 +314,11 @@ class Model {
     const clean = context.filter((t) => !/^\s*$/.test(t));
     const a = clean[clean.length - 2] ?? NGRAM_START;
     const b = clean[clean.length - 1] ?? NGRAM_START;
+    const p0 = clean[clean.length - 3] ?? NGRAM_START;
     const scores: { token: string; p: number }[] = [];
     for (const w of this.vocab) {
       if (w === NGRAM_START || w === NGRAM_END) continue;
-      scores.push({ token: w, p: this.pTri(w, a, b) });
+      scores.push({ token: w, p: this.pQuad(w, p0, a, b) });
     }
     // Boost very short function words slightly so early picks aren't dominated by rare tokens.
     const boost = (s: { token: string; p: number }) => {
@@ -315,6 +378,7 @@ export function model() {
     if (t) train(t);
   }
   for (const line of generatedCorpus()) train(line);
+  m.finalize();
   _model = m;
   return m;
 }
