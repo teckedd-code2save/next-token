@@ -9,11 +9,19 @@ Two modes:
 - **Classic** — hand-designed levels that each teach one piece of how
   inference works, with lessons on the results screen.
 - **Live** — real autoregressive next-token prediction from a small language
-  model that runs entirely in your browser (a trigram model with backoff,
-  baked in). No server, no API key, no cost: the gates at the Sample stage
-  are the model's actual top-3 candidates with their probabilities, the token
-  you pick is fed back as the next input, and the sentence you build is never
-  written down anywhere in advance.
+  model that runs entirely in your browser (a trigram model with backoff and
+  a repetition penalty, trained on a few hundred baked-in sentences). No
+  server, no API key, no cost: the gates at the Sample stage are the model's
+  candidates with their probabilities (the top token plus two sampled from
+  the next ranks), the token you pick is fed back as the next input, and the
+  sentence you build is never written down anywhere in advance. Each live
+  stage ends with its own lesson.
+
+It is a faithful miniature, not a full transformer: one pass stands in for
+dozens of layers and many attention heads, the prompt is replayed each pass
+instead of read from a KV cache, and taking the top token is greedy decoding
+where real systems often sample (temperature/top-p). The HUD labels prefill
+(the prompt, processed together) versus decode (one new token at a time).
 
 Live Mode has seven stages that get harder — longer sentences, higher speed,
 more obstacles, moving walls, and probability hints that fade away:
