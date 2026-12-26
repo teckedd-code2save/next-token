@@ -10,7 +10,7 @@ import { appendPass, makeLiveTrack, nextCandidates, type Candidate } from "./liv
 
 export type Mode = "classic" | "live";
 
-export type Phase = "demo" | "play" | "pause" | "clear" | "over";
+export type Phase = "demo" | "play" | "pause" | "clear" | "over" | "replay";
 export type Action = "left" | "right" | "jump" | "duck";
 export type Hint = "lane" | "jump" | "duck" | null;
 
@@ -21,6 +21,36 @@ export interface Picked {
   text: string;
   expected: string;
   ok: boolean;
+}
+
+/** One resolved gate, kept so a run can be replayed "under the hood". */
+export interface GateLogEntry {
+  kind: "tokenize" | "attend" | "sample";
+  stage: Stage;
+  ask: string;
+  labels: string[];
+  weights: number[];
+  picked: number;
+  correct: number;
+  /** Raw picked token (live sample gates). */
+  token?: string;
+}
+
+/**
+ * Everything needed to rebuild and re-watch a run exactly: the track seed,
+ * the lane chosen at every gate, and (Live) the candidate set shown at each
+ * sample gate, since those are sampled and would otherwise differ.
+ */
+export interface RunRecording {
+  mode: Mode;
+  levelIndex: number;
+  /** Total sample passes for the stage (Live); 0 for Classic. */
+  passes: number;
+  seed: number;
+  startingContext: string[];
+  picks: { gate: number; lane: number }[];
+  gates: GateLogEntry[];
+  candidateSets: Candidate[][];
 }
 
 export interface Snapshot {
@@ -47,6 +77,11 @@ export interface Snapshot {
   bonus: number;
   /** Live mode only: how the current candidates were produced. */
   liveInfo: string | null;
+  liveMs: number;
+  /** The run so far, for replay. Null in the title-screen demo. */
+  recording: RunRecording | null;
+  /** Replay mode only: a caption line for the HUD. */
+  replayInfo: string | null;
 }
 
 const VIEW = 125;
@@ -297,25 +332,71 @@ export class Engine {
     this.phase = "play";
   }
 
+  /**
+   * Re-watch a finished run under the hood: same track seed, the player's
+   * own gate picks (and, for Live, the exact candidate sets shown), played
+   * back slowly by the autopilot with narration on every gate. Replay never
+   * loses coherence — wrong picks are shown, not punished — and finishing
+   * the track returns to the menu.
+   */
+  startReplay(rec: RunRecording) {
+    if (!rec) return;
+    this.sound.unlock();
+    if (rec.mode === "classic") {
+      this.mode = "classic";
+      this.load(rec.levelIndex, 0, rec.seed, rec);
+    } else {
+      this.mode = "live";
+      this.liveMaxPasses = rec.passes || 6;
+      const init = rec.candidateSets[0] ?? nextCandidates(rec.startingContext);
+      this.loadLive(rec.startingContext, 0, init.map((c) => ({ ...c })), this.liveMaxPasses, rec.levelIndex, rec.seed, rec);
+    }
+    this.phase = "replay";
+    this.lastJson = "";
+  }
+
   private liveCandidates: Candidate[] = [];
   /** Raw token the player just picked, not yet appended to the live track. */
   private livePendingToken: string | null = null;
   /** Wall time of the most recent in-browser prediction, shown in the HUD. */
   private liveMs = 1;
 
+  // ----- Replay recording -----
+  private recording: RunRecording | null = null;
+  private replaying = false;
+  private replayResolved = 0;
+
+  private newRecording(mode: Mode, levelIndex: number, seed: number, startingContext: string[] = [], passes = 0): RunRecording {
+    return { mode, levelIndex, passes, seed, startingContext: [...startingContext], picks: [], gates: [], candidateSets: [] };
+  }
+
   /** Predict the candidates for the next pass from the context including the
    *  player's actual pick. Runs against the local model, no network. */
   private computeNextCandidates(rawToken: string) {
+    // Index of the pass being prepared (0-based sample index). During play
+    // we predict and record it; during replay we reuse the recorded set so
+    // the player sees the identical candidates again.
+    const upcoming = this.output.length;
+    if (this.replaying) {
+      const recorded = this.recording?.candidateSets[upcoming];
+      if (recorded?.length) {
+        this.liveCandidates = recorded.map((c) => ({ ...c }));
+        return;
+      }
+    }
     const ctx = (this.track as Track & { _ctx: { contextPieces: string[] } })._ctx;
     const t0 = performance.now();
     this.liveCandidates = nextCandidates([...ctx.contextPieces, rawToken]);
     this.liveMs = Math.max(1, Math.round(performance.now() - t0));
+    if (!this.replaying && this.recording) {
+      this.recording.candidateSets[upcoming] = this.liveCandidates.map((c) => ({ ...c }));
+    }
   }
 
   /** Called from the update loop: once the next pass' candidates are ready
    *  and the player is almost at the end of the built track, extend it. */
   private maybeExtendLive() {
-    if (this.mode !== "live" || this.phase !== "play") return;
+    if (this.mode !== "live" || (this.phase !== "play" && this.phase !== "replay")) return;
     if (this.dist < this.track.finish - this.track.diff.speed * 2.5) return;
     if (this.output.length >= this.liveMaxPasses) return;
     if (this.livePendingToken === null) return;
@@ -375,10 +456,14 @@ export class Engine {
     this.particles.forEach((p) => (p.life = 0));
   }
 
-  private load(levelIndex: number, score: number) {
+  private load(levelIndex: number, score: number, seed?: number, rec?: RunRecording) {
     this.clearWorld();
     this.levelIndex = levelIndex;
-    this.track = buildTrack(levelIndex, Math.floor(Math.random() * 1e9));
+    const trackSeed = seed ?? Math.floor(Math.random() * 1e9);
+    this.replaying = !!rec;
+    this.replayResolved = 0;
+    this.recording = rec ?? this.newRecording("classic", levelIndex, trackSeed);
+    this.track = buildTrack(levelIndex, trackSeed);
     this.prepareTrack(levelIndex, score);
     // Runway behind the starting line.
     const road = buildRoad("tokenize", -30, this.track.sections[0].start);
@@ -386,12 +471,21 @@ export class Engine {
     this.live.push({ s: this.track.sections[0].start, obj: road, dispose: road.userData.dispose });
   }
 
-  private loadLive(startingContext: string[], score: number, initialCandidates: Candidate[], maxPasses: number, levelIndex: number) {
+  private loadLive(startingContext: string[], score: number, initialCandidates: Candidate[], maxPasses: number, levelIndex: number, seed?: number, rec?: RunRecording) {
     this.clearWorld();
     this.levelIndex = levelIndex;
     this.liveCandidates = [];
     this.livePendingToken = null;
-    const live = makeLiveTrack(Math.floor(Math.random() * 1e9), startingContext, initialCandidates, maxPasses, levelIndex);
+    const trackSeed = seed ?? Math.floor(Math.random() * 1e9);
+    this.replaying = !!rec;
+    this.replayResolved = 0;
+    if (rec) {
+      this.recording = rec;
+    } else {
+      this.recording = this.newRecording("live", levelIndex, trackSeed, startingContext, maxPasses);
+      this.recording.candidateSets = [initialCandidates.map((c) => ({ ...c }))];
+    }
+    const live = makeLiveTrack(trackSeed, startingContext, initialCandidates, maxPasses, levelIndex);
     this.track = live;
     this.prepareTrack(levelIndex, score);
     this.setFace(startingContext[startingContext.length - 1] ?? "text");
@@ -464,12 +558,23 @@ export class Engine {
     if (this.phase === "play") play();
   }
 
-  /** The title-screen run plays itself with the generator's own solutions. */
+  /** The title-screen run plays itself with the generator's own solutions.
+   *  In replay, gate solutions are overridden with the lane the player
+   *  actually picked, so the re-watch shows their choices, right or wrong. */
   private autopilot() {
     const sol = this.track.solutions.find((o) => o.s > this.dist - 1.25);
     if (!sol || this.flight) return;
+    let targetLane = sol.lane;
+    if (this.replaying && this.recording) {
+      const gate = this.track.gates.find((g) => g.s === sol.s);
+      if (gate) {
+        const idx = this.track.gates.indexOf(gate);
+        const pick = this.recording.picks.find((p) => p.gate === idx);
+        if (pick) targetLane = pick.lane;
+      }
+    }
     const eta = (sol.s - this.dist) / this.speed;
-    if (eta < 0.95 && this.lane !== sol.lane) this.act(sol.lane < this.lane ? "left" : "right");
+    if (eta < 0.95 && this.lane !== targetLane) this.act(targetLane < this.lane ? "left" : "right");
     if (sol.move === "jump" && eta < 0.3 && eta > 0.1 && this.y < 0.02) this.act("jump");
     if (sol.move === "duck" && eta < 0.25 && this.duck <= 0) this.act("duck");
   }
@@ -501,16 +606,20 @@ export class Engine {
   private update(dt: number) {
     this.time += dt;
     const { diff } = this.track;
-    const moving = this.phase === "play" || this.phase === "demo";
+    const moving = this.phase === "play" || this.phase === "demo" || this.phase === "replay";
 
     this.slow = Math.min(1, this.slow + dt * 0.55);
     const target =
-      this.phase === "over" ? 0 : this.phase === "clear" ? 7 : diff.speed * (1 + Math.min(0.12, this.section.pass * 0.03)) * this.slow;
+      this.phase === "over"
+        ? 0
+        : this.phase === "clear"
+          ? 7
+          : diff.speed * (1 + Math.min(0.12, this.section.pass * 0.03)) * this.slow * (this.phase === "replay" ? 0.55 : 1);
     this.speed += (target - this.speed) * (1 - Math.exp(-dt * (this.phase === "over" ? 2.4 : 5)));
     const prev = this.dist;
     this.dist += this.speed * dt;
 
-    if (this.phase === "demo") this.autopilot();
+    if (this.phase === "demo" || this.phase === "replay") this.autopilot();
 
     // Player movement
     this.x += (laneX(this.lane) - this.x) * (1 - Math.exp(-dt * 17));
@@ -658,6 +767,22 @@ export class Engine {
     const right = this.gateLabels(g)[g.correct];
     this.choices.total++;
     if (ok) this.choices.right++;
+    if (this.replaying) {
+      this.replayResolved++;
+    } else if (this.recording) {
+      const gateIdx = this.track.gates.indexOf(g);
+      this.recording.picks.push({ gate: gateIdx, lane });
+      this.recording.gates.push({
+        kind: g.kind,
+        stage: this.section.stage,
+        ask: g.ask,
+        labels: this.gateLabels(g),
+        weights: g.options.map((o) => o.weight),
+        picked: lane,
+        correct: g.correct,
+        token: g.options[lane]?.token,
+      });
+    }
 
     const mesh = this.gateMeshes.get(g);
     if (mesh) {
@@ -703,8 +828,18 @@ export class Engine {
       this.raiseMult();
       this.squash = -0.3;
       this.fx(() => this.sound.correct());
+      if (this.replaying) this.say(`Under the hood: pick “${label}” was the top token`, false);
     } else {
-      this.say(g.kind === "sample" ? `Unlikely token. “${right}” was the best pick` : `The answer was “${right}”`, true);
+      this.say(
+        this.replaying
+          ? g.kind === "sample"
+            ? `Under the hood: you picked “${label}” — top was “${right}”`
+            : `Under the hood: you picked “${label}” — answer was “${right}”`
+          : g.kind === "sample"
+            ? `Unlikely token. “${right}” was the best pick`
+            : `The answer was “${right}”`,
+        true,
+      );
       this.damage(false);
     }
   }
@@ -743,7 +878,7 @@ export class Engine {
     this.shake = 1;
     this.invulnerable = slow ? 1.4 : 0.7;
     if (slow) this.slow = 0.5;
-    if (this.phase === "demo") return;
+    if (this.phase === "demo" || this.phase === "replay") return;
     this.health--;
     this.fx(() => (slow ? this.sound.hit() : this.sound.wrong()));
     if (this.health <= 0) {
@@ -754,7 +889,7 @@ export class Engine {
   }
 
   private finish() {
-    if (this.phase === "demo") {
+    if (this.phase === "demo" || this.phase === "replay") {
       this.demo();
       return;
     }
@@ -1176,7 +1311,12 @@ export class Engine {
       hint: this.hint,
       choices: this.choices,
       bonus: this.bonus,
-      liveInfo: this.mode === "live" ? `in-browser n-gram model · predicted in ${this.liveMs} ms` : null,
+      liveInfo: this.mode === "live" && !this.replaying ? `in-browser 4-gram model · predicted in ${this.liveMs} ms` : null,
+      liveMs: this.mode === "live" && !this.replaying ? this.liveMs : 0,
+      recording: this.phase === "demo" ? null : this.recording,
+      replayInfo: this.replaying
+        ? `REPLAY · ${this.mode === "live" ? "Live" : "Classic"} level ${this.levelIndex + 1} · gate ${this.replayResolved} of ${this.track.gates.length}`
+        : null,
     };
     const json = JSON.stringify(snap);
     if (json === this.lastJson) return;

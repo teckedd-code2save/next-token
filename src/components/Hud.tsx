@@ -98,6 +98,7 @@ export default function Hud({ s, touch, muted, onMute, onPause }: Props) {
           <ContextLine s={s} className="text-sm leading-relaxed sm:text-base short:text-xs!" />
           <div className="mt-1 text-xl leading-tight font-extrabold text-balance sm:text-2xl short:mt-0 short:text-base!">{s.ask}</div>
           {s.liveInfo && <div className="mt-0.5 text-xs font-semibold text-ink/55">{s.liveInfo}</div>}
+          {s.replayInfo && <div className="mt-0.5 text-xs font-extrabold tracking-wide text-ink/70">{s.replayInfo}</div>}
           {s.dims && (
             <div className="mx-auto mt-2 flex max-w-72 gap-0.5 short:mt-1" role="img" aria-label={`${s.dims.got} of ${s.dims.total} vector values collected`}>
               {Array.from({ length: s.dims.total }, (_, i) => (

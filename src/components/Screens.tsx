@@ -3,6 +3,7 @@ import type { Snapshot } from "../game/engine";
 import { getLiveLevel, LIVE_LEVELS } from "../game/liverun";
 import { getLevel, LEVELS } from "../game/levels";
 import { cn } from "../utils/cn";
+import type { RunEntry } from "../utils/leaderboard";
 import { ContextLine } from "./Hud";
 
 function Primary({ children, onClick, wait = 0 }: { children: ReactNode; onClick: () => void; wait?: number }) {
@@ -86,6 +87,7 @@ export function TitleScreen({
   best,
   unlocked,
   liveUnlocked,
+  board,
   touch,
   onStart,
   onLive,
@@ -93,6 +95,7 @@ export function TitleScreen({
   best: number;
   unlocked: number;
   liveUnlocked: number;
+  board: RunEntry[];
   touch: boolean;
   onStart: (level: number) => void;
   onLive: (level: number) => void;
@@ -184,7 +187,7 @@ export function TitleScreen({
               )}
             </div>
             <p className="text-base leading-snug">
-              The gates at the Sample stage come from a small n-gram language model running entirely in your browser — no server, no key, no cost. It predicts
+              The gates at the Sample stage come from a small 4-gram language model running entirely in your browser — no server, no key, no cost. It predicts
               the next token from the tokens so far, your pick is fed back in, and the sentence is written live, token by token. Each level is longer, faster
               and more crowded than the last.
             </p>
@@ -223,6 +226,22 @@ export function TitleScreen({
               </ol>
             </nav>
           </>
+        )}
+        {board.length > 0 && (
+          <section aria-label="Best runs on this device" className="rounded-xl bg-ink/5 p-4">
+            <h2 className="text-sm font-extrabold tracking-wide">BEST RUNS ON THIS DEVICE</h2>
+            <ol className="mt-2 flex flex-col gap-1 text-sm font-semibold">
+              {board.slice(0, 5).map((e, i) => (
+                <li key={`${e.date}-${i}`} className="flex items-baseline gap-2">
+                  <span className="w-6 shrink-0">{i + 1}.</span>
+                  <span className="narrow text-base font-extrabold">{e.score.toLocaleString("en-US")}</span>
+                  <span className="flex-1">{e.mode === "live" ? `Live level ${e.levelIndex + 1}` : `Classic level ${e.levelIndex + 1}`}</span>
+                  <span className="text-ink/60">{e.right}/{e.total}</span>
+                  <span className="text-ink/60">{new Date(e.date).toLocaleDateString("en-GB", { day: "numeric", month: "short" })}</span>
+                </li>
+              ))}
+            </ol>
+          </section>
         )}
       </div>
     </main>
@@ -284,7 +303,7 @@ function Stats({ rows }: { rows: [string, string][] }) {
   );
 }
 
-export function ClearScreen({ s, onNext, onQuit }: { s: Snapshot; onNext: () => void; onQuit: () => void }) {
+export function ClearScreen({ s, onNext, onReplay, onQuit }: { s: Snapshot; onNext: () => void; onReplay: () => void; onQuit: () => void }) {
   const wrong = s.output.filter((o) => !o.ok).length;
   const isLive = s.mode === "live";
   const lesson = isLive ? getLiveLevel(s.levelIndex).lesson : getLevel(s.levelIndex).level.lesson;
@@ -313,13 +332,14 @@ export function ClearScreen({ s, onNext, onQuit }: { s: Snapshot; onNext: () => 
       <p className="text-lg leading-snug">{lesson}</p>
       <div className="flex flex-wrap gap-3">
         <Primary onClick={onNext} wait={800}>{nextLabel}</Primary>
+        <Secondary onClick={onReplay}>Replay under the hood</Secondary>
         <Secondary onClick={onQuit}>Main menu</Secondary>
       </div>
     </Panel>
   );
 }
 
-export function OverScreen({ s, best, isBest, onRetry, onQuit }: { s: Snapshot; best: number; isBest: boolean; onRetry: () => void; onQuit: () => void }) {
+export function OverScreen({ s, best, isBest, onRetry, onReplay, onQuit }: { s: Snapshot; best: number; isBest: boolean; onRetry: () => void; onReplay: () => void; onQuit: () => void }) {
   const label = s.mode === "live" ? `Retry live level ${s.levelIndex + 1}` : `Retry level ${s.levelIndex + 1}`;
   return (
     <Panel label="Run over">
@@ -337,6 +357,7 @@ export function OverScreen({ s, best, isBest, onRetry, onQuit }: { s: Snapshot; 
       </p>
       <div className="flex flex-wrap gap-3">
         <Primary onClick={onRetry} wait={800}>{label}</Primary>
+        <Secondary onClick={onReplay}>Replay under the hood</Secondary>
         <Secondary onClick={onQuit}>Main menu</Secondary>
       </div>
     </Panel>

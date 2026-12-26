@@ -33,6 +33,9 @@ export interface PassCtx {
   lastLane: number;
   lastWasMove: boolean;
   contextPieces: string[];
+  /** Shortens each decode pass on long stages so more tokens stay playable. */
+  embedScale: number;
+  appendScale: number;
 }
 
 function pick<T>(arr: T[], rng: () => number) {
@@ -148,37 +151,37 @@ export interface LiveLevel {
  */
 export const LIVE_LEVELS: LiveLevel[] = [
   {
-    name: "First words", passes: 4,
+    name: "First words", passes: 6,
     diff: { speed: 15, gate: 2.3, read: 3.6, row: 1.25, rows: 5, clutter: 0, topP: 0.74, temperature: 0, hint: 1, trickyTokens: 0, movers: 0 },
     lesson: "One token at a time: your pick was appended to the input and the model ran again. Predict, append, repeat — that loop is autoregressive generation.",
   },
   {
-    name: "Longer sentences", passes: 5,
+    name: "Longer sentences", passes: 8,
     diff: { speed: 17, gate: 2.1, read: 3.4, row: 1.15, rows: 6, clutter: 0.25, topP: 0.68, temperature: 0.1, hint: 0.8, trickyTokens: 0.25, movers: 0.05 },
     lesson: "Every pick became part of the context, so the probabilities for the next token shifted. Same model, different past, different future.",
   },
   {
-    name: "Quick steps", passes: 6,
+    name: "Quick steps", passes: 10,
     diff: { speed: 18.5, gate: 2, read: 3.2, row: 1.05, rows: 7, clutter: 0.45, topP: 0.6, temperature: 0.25, hint: 0.5, trickyTokens: 0.4, movers: 0.12 },
     lesson: "The bars at Sample were the model's probability distribution over its whole vocabulary, narrowed to a few candidates. Speed changes your reaction time, not the maths.",
   },
   {
-    name: "Crowded track", passes: 6,
+    name: "Crowded track", passes: 11,
     diff: { speed: 20.5, gate: 1.9, read: 3, row: 0.98, rows: 8, clutter: 0.55, topP: 0.55, temperature: 0.4, hint: 0.3, trickyTokens: 0.55, movers: 0.18 },
     lesson: "Picking an unlikely token isn't a syntax error: it's still fed back in, and the model has to continue from it — coherence problem and all.",
   },
   {
-    name: "Full speed", passes: 7,
+    name: "Full speed", passes: 13,
     diff: { speed: 22, gate: 1.8, read: 2.85, row: 0.9, rows: 9, clutter: 0.65, topP: 0.5, temperature: 0.55, hint: 0.15, trickyTokens: 0.7, movers: 0.24 },
     lesson: "Real decoding is the slow part: each token means another pass through the network. Caching past keys and values — the KV cache — is what makes a long generation bearable.",
   },
   {
-    name: "Long haul", passes: 8,
+    name: "Long haul", passes: 14,
     diff: { speed: 23.5, gate: 1.7, read: 2.7, row: 0.84, rows: 10, clutter: 0.75, topP: 0.46, temperature: 0.7, hint: 0, trickyTokens: 0.85, movers: 0.3 },
     lesson: "By now the sentence is mostly tokens you chose. That is conditioning: everything generated so far shapes every next-token distribution.",
   },
   {
-    name: "No brakes", passes: 8,
+    name: "No brakes", passes: 16,
     diff: { speed: 25, gate: 1.6, read: 2.55, row: 0.78, rows: 11, clutter: 0.85, topP: 0.42, temperature: 0.85, hint: 0, trickyTokens: 1, movers: 0.36 },
     lesson: "Always taking the top token is greedy decoding — just one strategy. Real systems also sample from the probabilities (temperature, top-p), trading likelihood for variety.",
   },
@@ -243,8 +246,16 @@ export function initialPredict(tokens: string[]): Candidate[] {
 }
 
 export function makeLiveTrack(seed: number, startingContext: string[], initialCandidates: Candidate[], maxPasses: number, levelIndex = 0): Track & { _ctx: PassCtx; _maxPasses: number } {
-  void maxPasses;
-  const liveDiff: Difficulty = getLiveLevel(levelIndex).diff;
+  const baseDiff: Difficulty = getLiveLevel(levelIndex).diff;
+  // Longer stages write more tokens; compress each pass a little so a
+  // 16-token stage is a few minutes, not ten. Reading time (diff.read) is
+  // only trimmed gently — gates still need time to be read.
+  const passScale = maxPasses >= 14 ? 0.62 : maxPasses >= 11 ? 0.74 : maxPasses >= 9 ? 0.86 : 1;
+  const liveDiff: Difficulty = {
+    ...baseDiff,
+    read: baseDiff.read * (maxPasses >= 14 ? 0.85 : maxPasses >= 11 ? 0.92 : 1),
+    rows: Math.max(5, baseDiff.rows - (maxPasses >= 14 ? 2 : maxPasses >= 11 ? 1 : 0)),
+  };
   const v = liveDiff.speed;
   const rng = makeRng(seed);
   const track: Track = {
@@ -264,7 +275,7 @@ export function makeLiveTrack(seed: number, startingContext: string[], initialCa
     solutions: [],
     finish: 0,
   };
-  const ctx: PassCtx = { v, rng, diff: liveDiff, lastLane: 1, lastWasMove: false, contextPieces: [...startingContext] };
+  const ctx: PassCtx = { v, rng, diff: liveDiff, lastLane: 1, lastWasMove: false, contextPieces: [...startingContext], embedScale: passScale, appendScale: passScale };
 
   let s = v * 0.4;
   // Prefill tokenize for the starting prompt.
@@ -336,14 +347,14 @@ function buildDecodePass(track: Track, ctx: PassCtx, start: number, pass: number
   const orb = (at: number, x: number, y = 1) => track.orbs.push({ s: at, x, y, taken: false });
 
   addSec("loop", "Append", (secStart) => {
-    const len = v * 1.8;
+    const len = v * 1.8 * ctx.appendScale;
     for (let at = secStart + 5; at < secStart + len - 5; at += 3) orb(at, laneX(ctx.lastLane));
     return secStart + len;
   });
 
   addSec("embed", "Embed", (secStart) => {
     const before = track.orbs.length;
-    const len = v * 3.2;
+    const len = v * 3.2 * ctx.embedScale;
     const wave = Math.max(34, v * 2.5);
     const phase = rng() < 0.5 ? 0 : Math.PI;
     const x = (at: number) => Math.sin(((at - secStart) / wave) * Math.PI * 2 + phase) * LANE;
