@@ -153,7 +153,7 @@ export const LIVE_LEVELS: LiveLevel[] = [
   {
     name: "First words", passes: 6,
     diff: { speed: 15, gate: 2.3, read: 3.6, row: 1.25, rows: 5, clutter: 0, topP: 0.74, temperature: 0, hint: 1, trickyTokens: 0, movers: 0 },
-    lesson: "One token at a time: your pick was appended to the input and the model ran again. Predict, append, repeat — that loop is autoregressive generation.",
+    lesson: "",
   },
   {
     name: "Longer sentences", passes: 8,

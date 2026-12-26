@@ -458,6 +458,36 @@ function MistakeReview({ s }: { s: Snapshot }) {
   );
 }
 
+/** The exact text the run produced: seed prompt pieces followed by the raw
+ *  picked tokens (Live), so spacing and punctuation stay as generated. */
+export function fullGeneratedSentence(s: Pick<Snapshot, "tokens" | "output" | "recording">): string {
+  const rec = s.recording;
+  if (rec && rec.mode === "live") {
+    const picked = rec.gates.filter((g) => g.kind === "sample").map((g) => g.token ?? g.labels[g.picked] ?? "");
+    if (picked.length > 0) return [...rec.startingContext, ...picked].join("").trim();
+  }
+  let out = s.tokens.join("");
+  for (const o of s.output) {
+    const label = o.text.trim();
+    if (!label) continue;
+    if (/^[.,!?;:)]/.test(label)) out += label;
+    else if (out && !/[(\[]$/.test(out) && !/\s$/.test(out)) out += ` ${label}`;
+    else out += label;
+  }
+  return out.trim();
+}
+
+function GeneratedSentence({ s }: { s: Snapshot }) {
+  const sentence = fullGeneratedSentence(s);
+  if (!sentence) return null;
+  return (
+    <section aria-label="Generated sentence" className="rounded-xl border-2 border-ink bg-sun/50 p-4">
+      <h3 className="text-sm font-extrabold tracking-wide">GENERATED SENTENCE</h3>
+      <p className="mt-1 text-lg leading-snug font-bold whitespace-pre-wrap">“{sentence}”</p>
+    </section>
+  );
+}
+
 function Panel({ children, label }: { children: ReactNode; label: string }) {
   return (
     <div className="absolute inset-0 grid place-items-center overflow-y-auto p-4">
@@ -534,7 +564,7 @@ export function ClearScreen({ s, onNext, onReplay, onQuit, ...publish }: { s: Sn
         ]}
       />
       <MistakeReview s={s} />
-      <p className="text-lg leading-snug">{lesson}</p>
+      {lesson ? <p className="text-lg leading-snug">{lesson}</p> : isLive ? <GeneratedSentence s={s} /> : null}
       <PublishScore s={s} {...publish} />
       <div className="flex flex-wrap gap-3">
         <Primary onClick={onNext} wait={800}>{nextLabel}</Primary>
