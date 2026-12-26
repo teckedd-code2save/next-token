@@ -144,7 +144,7 @@ export function TitleScreen({
         {mode === "classic" ? (
           <>
             <div className="flex flex-wrap items-center gap-x-5 gap-y-3">
-              <Primary onClick={() => onStart(next)}>{`Play ${next + 1}`}</Primary>
+              <Primary onClick={() => onStart(next)}>{`Level ${next + 1}`}</Primary>
               {best > 0 && (
                 <div className="leading-tight">
                   <div className="text-sm font-semibold">Best score</div>
@@ -185,7 +185,7 @@ export function TitleScreen({
         ) : (
           <>
             <div className="flex flex-wrap items-center gap-x-5 gap-y-3">
-              <Primary onClick={() => onLive(nextLive)}>{`Play ${nextLive + 1}`}</Primary>
+              <Primary onClick={() => onLive(nextLive)}>{`Level ${nextLive + 1}`}</Primary>
               {best > 0 && (
                 <div className="leading-tight">
                   <div className="text-sm font-semibold">Best score</div>
