@@ -8,15 +8,33 @@ Two modes:
 
 - **Classic** — hand-designed levels that each teach one piece of how
   inference works, with lessons on the results screen.
-- **Live** — real autoregressive next-token prediction. Gates are produced
-  from a tiny n-gram language model baked into the browser. If the server has
-  an `OPENAI_API_KEY` set, `api/next` calls the OpenAI chat completions
-  endpoint with `logprobs` and surfaces the top three candidates; otherwise
-  it falls back to the local model. The same game loop, scoring and movement
-  run unchanged.
+- **Live** — real autoregressive next-token prediction from a small language
+  model that runs entirely in your browser (a trigram model with backoff,
+  baked in). No server, no API key, no cost: the gates at the Sample stage
+  are the model's actual top-3 candidates with their probabilities, the token
+  you pick is fed back as the next input, and the sentence you build is never
+  written down anywhere in advance.
+
+Live Mode has seven stages that get harder — longer sentences, higher speed,
+more obstacles, moving walls, and probability hints that fade away:
+
+| Level | Name | Tokens |
+| --- | --- | --- |
+| 1 | First words | 4 |
+| 2 | Longer sentences | 5 |
+| 3 | Quick steps | 6 |
+| 4 | Crowded track | 6 |
+| 5 | Full speed | 7 |
+| 6 | Long haul | 8 |
+| 7 | No brakes | 8 |
+
+After level 7 the last stage repeats at rising speed. Stages unlock as you
+clear them, and your score carries from one live level to the next. The same
+game loop, scoring and movement run in both modes.
 
 Built with React, Vite, Tailwind CSS and three.js. All audio and art is
-synthesized in code — no external assets.
+synthesized in code — no external assets, and the production build is a
+single static file.
 
 ## Run it locally
 
@@ -25,49 +43,21 @@ npm install
 npm run dev       # start a dev server
 npm run build     # build a static site into dist/
 npm run preview   # preview the production build
-node api/next.mjs # only needed if you want to run the API locally
 ```
-
-The build produces `dist/index.html` with everything inlined, and copies
-`api/` into `dist/api/` so that a single `vercel deploy` serves both the
-game and the `/api/next` endpoint.
 
 ## Controls
 
 - Keyboard: arrow keys or WASD to move, Space/↑ to jump, ↓/S to duck, P to pause, M to mute.
 - Touch: swipe left/right/up/down, or tap a side to change lane.
 
-## Serverless inference (optional)
-
-The file `api/next.mjs` is a Vercel Node function. It takes a JSON body of
-`{ context: string[] }` (the tokens written so far, each with any leading
-whitespace intact) and returns:
-
-```json
-{
-  "candidates": [{ "token": " the", "p": 0.42 }, { "token": " a", "p": 0.21 }, { "token": " one", "p": 0.12 }],
-  "latencyMs": 42,
-  "source": "openai"
-}
-```
-
-Set the following environment variables in the Vercel project dashboard to
-use a hosted model:
-
-| Variable | Default | Purpose |
-| --- | --- | --- |
-| `OPENAI_API_KEY` | (unset) | Bearer token. When unset, the endpoint runs the baked-in model. |
-| `OPENAI_BASE_URL` | `https://api.openai.com/v1` | Any OpenAI-compatible chat-completions endpoint. |
-| `OPENAI_MODEL` | `gpt-4o-mini` | Model name. Must support `logprobs` + `top_logprobs: 3`. |
-
-The endpoint has a 7 second timeout, aborts duplicate in-flight work and
-falls back to the local model on any failure. Keys never ship to the client.
-
 ## Deploy
 
-A `vercel.json` is already provided that builds `dist/` and copies the
-API. Push the repo to GitHub and import it at <https://vercel.com/new>, or
-run `npx vercel --prod` locally.
+The site is fully static — there are no environment variables and no server
+function. A `vercel.json` is provided (Vite framework, `npm run build`,
+output `dist/`). Push the repo to GitHub and import it at
+<https://vercel.com/new>, or run `npx vercel --prod` locally. Vercel
+redeploys automatically on every push to `main` when the project is
+connected to the repository.
 
 Vercel Analytics is enabled for page views plus custom events:
 `run_start`, `gate_resolved`, `run_complete`, `run_over`, `return_menu`.

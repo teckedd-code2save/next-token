@@ -6,7 +6,7 @@ import { bend, curved, faceMaterial, solid, textMaterial } from "./materials";
 import { INK, PAPER, STAGE_COLOR } from "./palette";
 import { buildChunk, buildRoad, buildSign, CHUNK, disposeChunk } from "./scenery";
 import { buildTrack, LANE, laneX, makeRng, type Gate, type Obstacle, type Pickup, type Section, type Track } from "./track";
-import { appendPass, fetchCandidates, initialPredict, makeLiveTrack, type Candidate } from "./liverun";
+import { appendPass, initialPredict, makeLiveTrack, nextCandidates, type Candidate } from "./liverun";
 
 export type Mode = "classic" | "live";
 
@@ -281,52 +281,42 @@ export class Engine {
     this.phase = "play";
   }
 
-  /** Start a live-inference run with the given seed prompt tokens. */
-  startLive(startingContext: string[], score: number, maxPasses = 6) {
+  /** Start a live stage with the given seed prompt tokens. */
+  startLive(startingContext: string[], score: number, maxPasses = 4, levelIndex = 0) {
     this.sound.unlock();
     this.mode = "live";
     this.liveMaxPasses = maxPasses;
-    // First decode pass uses the local model synchronously so there is no
-    // startup delay. Subsequent passes are prefetched asynchronously.
+    // Every pass is predicted by the in-browser model, synchronously, so
+    // there is no startup delay and no network wait at any point.
     const init = initialPredict(startingContext);
-    this.loadLive(startingContext, score, init, maxPasses);
+    this.loadLive(startingContext, score, init, maxPasses, levelIndex);
     this.phase = "play";
-    // First decode pass is already built. Kick off the prefetch for pass #2
-    // once the player makes their first sample choice.
   }
 
-  private nextAbort: AbortController | null = null;
   private liveCandidates: Candidate[] = [];
+  /** Raw token the player just picked, not yet appended to the live track. */
+  private livePendingToken: string | null = null;
 
-  /** Call once the user has chosen a token for the current sample gate, so the
-   *  next set of candidates can be fetched while the player is still running
-   *  through the transformer of the current pass. */
-  private prefetchAfter(chosenText: string) {
-    if (this.mode !== "live") return;
-    if (this.output.length >= this.liveMaxPasses - 1) return;
+  /** Predict the candidates for the next pass from the context including the
+   *  player's actual pick. Runs instantly against the local model. */
+  private computeNextCandidates(rawToken: string) {
     const ctx = (this.track as Track & { _ctx: { contextPieces: string[] } })._ctx;
-    const nextContext = [...ctx.contextPieces, chosenText];
-    this.nextAbort?.abort();
-    const ctrl = new AbortController();
-    this.nextAbort = ctrl;
-    void fetchCandidates(nextContext, ctrl.signal).then(({ candidates }) => {
-      if (ctrl.signal.aborted) return;
-      this.liveCandidates = candidates;
-    });
+    this.liveCandidates = nextCandidates([...ctx.contextPieces, rawToken]);
   }
 
-  /** Called from the update loop: if we've prefetched the next pass'
-   *  candidates and the player is almost at the end, extend the track. */
+  /** Called from the update loop: once the next pass' candidates are ready
+   *  and the player is almost at the end of the built track, extend it. */
   private maybeExtendLive() {
     if (this.mode !== "live" || this.phase !== "play") return;
     if (this.dist < this.track.finish - this.track.diff.speed * 2.5) return;
     if (this.output.length >= this.liveMaxPasses) return;
-    if (!this.liveCandidates.length) return;
-    const lastChosen = this.output[this.output.length - 1]?.text;
-    if (!lastChosen) return;
+    if (this.livePendingToken === null) return;
+    if (!this.liveCandidates.length) this.computeNextCandidates(this.livePendingToken);
     const cands = this.liveCandidates;
+    const token = this.livePendingToken;
     this.liveCandidates = [];
-    appendPass(this.track, lastChosen, cands);
+    this.livePendingToken = null;
+    appendPass(this.track, token, cands);
     this.spawned.section = Math.min(this.spawned.section, this.track.sections.length - 5);
     this.spawned.chunkSection = Math.min(this.spawned.chunkSection, this.track.sections.length - 5);
   }
@@ -388,15 +378,14 @@ export class Engine {
     this.live.push({ s: this.track.sections[0].start, obj: road, dispose: road.userData.dispose });
   }
 
-  private loadLive(startingContext: string[], score: number, initialCandidates: Candidate[], maxPasses: number) {
+  private loadLive(startingContext: string[], score: number, initialCandidates: Candidate[], maxPasses: number, levelIndex: number) {
     this.clearWorld();
-    this.levelIndex = -1;
+    this.levelIndex = levelIndex;
     this.liveCandidates = [];
-    this.nextAbort?.abort();
-    this.nextAbort = null;
-    const live = makeLiveTrack(Math.floor(Math.random() * 1e9), startingContext, initialCandidates, maxPasses);
+    this.livePendingToken = null;
+    const live = makeLiveTrack(Math.floor(Math.random() * 1e9), startingContext, initialCandidates, maxPasses, levelIndex);
     this.track = live;
-    this.prepareTrack(-1, score);
+    this.prepareTrack(levelIndex, score);
     this.setFace(startingContext[startingContext.length - 1] ?? "text");
     this.sky.set(STAGE_COLOR.tokenize.sky);
     const road = buildRoad("tokenize", -30, this.track.sections[0].start);
@@ -679,21 +668,17 @@ export class Engine {
       this.append(label);
       if (this.mode === "live") {
         const added = this.output.length;
-        // Record the player's actual pick inside the live context so the next
-        // predict conditions on it, even if it was the wrong lane.
-        const ctx = (this.track as Track & { _ctx: { contextPieces: string[] } })._ctx;
-        if (added === 1) {
-          // After the initial decode (which was built at start), overwrite the
-          // last context piece to be the label the player actually chose (the
-          // initial pass used the model's own top-1 for context).
-          ctx.contextPieces[ctx.contextPieces.length - 1] = label;
-        } else {
-          ctx.contextPieces.push(label);
-        }
+        // The raw picked token (leading space and all) is what gets appended
+        // to the model context when the next pass is built — exactly once,
+        // in appendPass. The label is only what's painted on screen.
+        const raw = g.options[lane]?.token ?? label;
         if (added < this.liveMaxPasses) {
-          // Fetch the next candidates while the player is still running. We
-          // extend the track once prefetch lands and they are near the end.
-          this.prefetchAfter(label);
+          // Predict the next pass now, conditioned on this pick, while the
+          // player is still running the current one. The in-browser model
+          // answers synchronously, so the track can always be extended
+          // before the player reaches its end.
+          this.livePendingToken = raw;
+          this.computeNextCandidates(raw);
         } else {
           // Final pass: finish shortly after the sample gate.
           this.track.finish = g.s + this.track.diff.speed * 2.5;
