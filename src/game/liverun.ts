@@ -158,32 +158,32 @@ export const LIVE_LEVELS: LiveLevel[] = [
   {
     name: "Longer sentences", passes: 8,
     diff: { speed: 17, gate: 2.1, read: 3.4, row: 1.15, rows: 6, clutter: 0.25, topP: 0.68, temperature: 0.1, hint: 0.8, trickyTokens: 0.25, movers: 0.05 },
-    lesson: "Every pick became part of the context, so the probabilities for the next token shifted. Same model, different past, different future.",
+    lesson: "",
   },
   {
     name: "Quick steps", passes: 10,
     diff: { speed: 18.5, gate: 2, read: 3.2, row: 1.05, rows: 7, clutter: 0.45, topP: 0.6, temperature: 0.25, hint: 0.5, trickyTokens: 0.4, movers: 0.12 },
-    lesson: "The bars at Sample were the model's probability distribution over its whole vocabulary, narrowed to a few candidates. Speed changes your reaction time, not the maths.",
+    lesson: "",
   },
   {
     name: "Crowded track", passes: 11,
     diff: { speed: 20.5, gate: 1.9, read: 3, row: 0.98, rows: 8, clutter: 0.55, topP: 0.55, temperature: 0.4, hint: 0.3, trickyTokens: 0.55, movers: 0.18 },
-    lesson: "Picking an unlikely token isn't a syntax error: it's still fed back in, and the model has to continue from it — coherence problem and all.",
+    lesson: "",
   },
   {
     name: "Full speed", passes: 13,
     diff: { speed: 22, gate: 1.8, read: 2.85, row: 0.9, rows: 9, clutter: 0.65, topP: 0.5, temperature: 0.55, hint: 0.15, trickyTokens: 0.7, movers: 0.24 },
-    lesson: "Real decoding is the slow part: each token means another pass through the network. Caching past keys and values — the KV cache — is what makes a long generation bearable.",
+    lesson: "",
   },
   {
     name: "Long haul", passes: 14,
     diff: { speed: 23.5, gate: 1.7, read: 2.7, row: 0.84, rows: 10, clutter: 0.75, topP: 0.46, temperature: 0.7, hint: 0, trickyTokens: 0.85, movers: 0.3 },
-    lesson: "By now the sentence is mostly tokens you chose. That is conditioning: everything generated so far shapes every next-token distribution.",
+    lesson: "",
   },
   {
     name: "No brakes", passes: 16,
     diff: { speed: 25, gate: 1.6, read: 2.55, row: 0.78, rows: 11, clutter: 0.85, topP: 0.42, temperature: 0.85, hint: 0, trickyTokens: 1, movers: 0.36 },
-    lesson: "Always taking the top token is greedy decoding — just one strategy. Real systems also sample from the probabilities (temperature, top-p), trading likelihood for variety.",
+    lesson: "",
   },
 ];
 
