@@ -36,6 +36,9 @@ export interface GateOption {
   label: string;
   /** Attention weight or sampling probability, 0..1. */
   weight: number;
+  /** Raw token (with any leading space), for live sample gates: this is what
+   *  the player picked and what gets fed back into the model. */
+  token?: string;
 }
 
 export interface Gate {

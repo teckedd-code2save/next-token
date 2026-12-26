@@ -152,7 +152,7 @@ export default function Hud({ s, touch, muted, onMute, onPause }: Props) {
           </ol>
           <div className="text-[13px] font-bold sm:text-base">
             {s.mode === "live" ? (
-              <>Live run, token {s.pass + 1} of {s.passes}</>
+              <>Live level {s.levelIndex + 1}, token {s.pass + 1} of {s.passes}</>
             ) : (
               <>Level {s.levelIndex + 1}, token {s.pass + 1} of {s.passes}</>
             )}

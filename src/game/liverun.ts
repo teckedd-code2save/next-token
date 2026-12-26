@@ -5,8 +5,10 @@
  * it depends on which candidate the player picks. The engine starts with a
  * prefill track for the seed prompt plus one decode pass built from an
  * initial set of candidates, and after each sample gate calls `appendPass`
- * to add the next decode pass using candidates fetched (server or local)
- * while the player was still running the previous one.
+ * to add the next decode pass using candidates predicted by the in-browser
+ * model from the context including the player's actual pick.
+ *
+ * Everything runs locally: there is no server endpoint and no API key.
  */
 import type { Difficulty } from "./levels";
 import { show, type Stage } from "./levels";
@@ -119,7 +121,7 @@ function addSampleGate(track: Track, ctx: PassCtx, secStart: number, pass: numbe
   let correct = 0;
   for (let l = 0; l < 3; l++) {
     const src = order[l];
-    options.push({ label: show(preds[src].token), weight: preds[src].p });
+    options.push({ label: show(preds[src].token), weight: preds[src].p, token: preds[src].token });
     if (src === 0) correct = l;
   }
   track.gates.push({ kind: "sample", s: at, options, correct, ask: "Pick the most likely token", index: pass, picked: null });
@@ -130,11 +132,44 @@ function addSampleGate(track: Track, ctx: PassCtx, secStart: number, pass: numbe
   return { s: at, correct };
 }
 
-function makeLiveDiff(): Difficulty {
-  // Gentle difficulty aligned with early-classic levels; same as level 1 but slightly more clutter.
+export interface LiveLevel {
+  name: string;
+  /** How many tokens the player must write to clear the level. */
+  passes: number;
+  diff: Difficulty;
+}
+
+/**
+ * Live stages. Each one is longer, faster and more crowded than the last:
+ * token count rises from 4 to 8 while speed, obstacle density and moving
+ * walls climb and the probability hints fade out.
+ */
+export const LIVE_LEVELS: LiveLevel[] = [
+  { name: "First words", passes: 4, diff: { speed: 15, gate: 2.3, read: 3.6, row: 1.25, rows: 5, clutter: 0, topP: 0.74, temperature: 0, hint: 1, trickyTokens: 0, movers: 0 } },
+  { name: "Longer sentences", passes: 5, diff: { speed: 17, gate: 2.1, read: 3.4, row: 1.15, rows: 6, clutter: 0.25, topP: 0.68, temperature: 0.1, hint: 0.8, trickyTokens: 0.25, movers: 0.05 } },
+  { name: "Quick steps", passes: 6, diff: { speed: 18.5, gate: 2, read: 3.2, row: 1.05, rows: 7, clutter: 0.45, topP: 0.6, temperature: 0.25, hint: 0.5, trickyTokens: 0.4, movers: 0.12 } },
+  { name: "Crowded track", passes: 6, diff: { speed: 20.5, gate: 1.9, read: 3, row: 0.98, rows: 8, clutter: 0.55, topP: 0.55, temperature: 0.4, hint: 0.3, trickyTokens: 0.55, movers: 0.18 } },
+  { name: "Full speed", passes: 7, diff: { speed: 22, gate: 1.8, read: 2.85, row: 0.9, rows: 9, clutter: 0.65, topP: 0.5, temperature: 0.55, hint: 0.15, trickyTokens: 0.7, movers: 0.24 } },
+  { name: "Long haul", passes: 8, diff: { speed: 23.5, gate: 1.7, read: 2.7, row: 0.84, rows: 10, clutter: 0.75, topP: 0.46, temperature: 0.7, hint: 0, trickyTokens: 0.85, movers: 0.3 } },
+  { name: "No brakes", passes: 8, diff: { speed: 25, gate: 1.6, read: 2.55, row: 0.78, rows: 11, clutter: 0.85, topP: 0.42, temperature: 0.85, hint: 0, trickyTokens: 1, movers: 0.36 } },
+];
+
+/** After the seven written stages, the last one repeats at rising speed. */
+export function getLiveLevel(index: number): LiveLevel {
+  if (index < LIVE_LEVELS.length) return LIVE_LEVELS[index];
+  const extra = index - LIVE_LEVELS.length + 1;
+  const last = LIVE_LEVELS[LIVE_LEVELS.length - 1];
   return {
-    speed: 16.5, gate: 2.1, read: 3.4, row: 1.08, rows: 6, clutter: 0.3, topP: 0.66,
-    temperature: 0.1, hint: 0.8, trickyTokens: 0.25, movers: 0.1,
+    name: last.name,
+    passes: last.passes,
+    diff: {
+      ...last.diff,
+      speed: Math.min(33, last.diff.speed + extra * 1.1),
+      row: Math.max(0.66, last.diff.row - extra * 0.015),
+      gate: Math.max(1.3, last.diff.gate - extra * 0.04),
+      read: Math.max(2.1, last.diff.read - extra * 0.05),
+      movers: Math.min(0.6, last.diff.movers + extra * 0.03),
+    },
   };
 }
 
@@ -143,35 +178,24 @@ export function initialPredict(tokens: string[]): Candidate[] {
   return model().predict(clean, 3);
 }
 
-export async function fetchCandidates(tokens: string[], signal?: AbortSignal, timeoutMs = 6500): Promise<{ candidates: Candidate[]; source: "local" | "remote" }> {
-  try {
-    const ctrl = signal ? undefined : new AbortController();
-    const to = setTimeout(() => ctrl?.abort(), timeoutMs);
-    const r = await fetch("/api/next", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ context: tokens }),
-      signal: signal ?? ctrl!.signal,
-    });
-    clearTimeout(to);
-    if (!r.ok) throw new Error(`http ${r.status}`);
-    const j = await r.json();
-    if (!Array.isArray(j?.candidates) || j.candidates.length < 3) throw new Error("bad payload");
-    return { candidates: j.candidates.slice(0, 3), source: j.source === "openai" ? "remote" : "local" };
-  } catch {
-    const clean = lmTokenize(tokens.join(""));
-    return { candidates: model().predict(clean, 3), source: "local" };
-  }
+/**
+ * Predict the next three candidates for a context that already includes the
+ * player's latest pick. Synchronous and entirely in-browser: the baked-in
+ * model answers instantly, so the game never waits on a network.
+ */
+export function nextCandidates(tokens: string[]): Candidate[] {
+  const clean = lmTokenize(tokens.join(""));
+  return model().predict(clean, 3);
 }
 
-export function makeLiveTrack(seed: number, startingContext: string[], initialCandidates: Candidate[], maxPasses: number): Track & { _ctx: PassCtx; _maxPasses: number } {
+export function makeLiveTrack(seed: number, startingContext: string[], initialCandidates: Candidate[], maxPasses: number, levelIndex = 0): Track & { _ctx: PassCtx; _maxPasses: number } {
   void maxPasses;
-  const liveDiff: Difficulty = makeLiveDiff();
+  const liveDiff: Difficulty = getLiveLevel(levelIndex).diff;
   const v = liveDiff.speed;
   const rng = makeRng(seed);
   const track: Track = {
     level: {
-      name: "Live inference",
+      name: `Live level ${levelIndex + 1}: ${getLiveLevel(levelIndex).name}`,
       tokens: startingContext,
       attention: [],
       output: [],

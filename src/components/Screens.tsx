@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { Snapshot } from "../game/engine";
+import { getLiveLevel, LIVE_LEVELS } from "../game/liverun";
 import { getLevel, LEVELS } from "../game/levels";
 import { cn } from "../utils/cn";
 import { ContextLine } from "./Hud";
@@ -84,17 +85,20 @@ function ModePill({ active, onClick, icon, title, sub }: { active: boolean; onCl
 export function TitleScreen({
   best,
   unlocked,
+  liveUnlocked,
   touch,
   onStart,
   onLive,
 }: {
   best: number;
   unlocked: number;
+  liveUnlocked: number;
   touch: boolean;
   onStart: (level: number) => void;
-  onLive: () => void;
+  onLive: (level: number) => void;
 }) {
   const next = Math.min(unlocked, LEVELS.length - 1);
+  const nextLive = Math.min(liveUnlocked, LIVE_LEVELS.length - 1);
   const [mode, setMode] = useState<"classic" | "live">("classic");
   return (
     <main className="absolute inset-x-0 bottom-0 top-[34%] overflow-y-auto bg-white landscape:inset-y-0 landscape:right-auto landscape:w-[min(27rem,48vw)]">
@@ -171,7 +175,7 @@ export function TitleScreen({
         ) : (
           <>
             <div className="flex flex-wrap items-center gap-x-5 gap-y-3">
-              <Primary onClick={onLive}>Start live run</Primary>
+              <Primary onClick={() => onLive(nextLive)}>{nextLive === 0 ? "Start live level 1" : `Play live level ${nextLive + 1}`}</Primary>
               {best > 0 && (
                 <div className="leading-tight">
                   <div className="text-sm font-semibold">Best score</div>
@@ -180,13 +184,39 @@ export function TitleScreen({
               )}
             </div>
             <p className="text-base leading-snug">
-              The gates at the Sample stage come from a real, small language model running in your browser. Every run is different, and the tokens you pick change what
-              comes next. Server-side predictions with a larger model activate when an <code className="rounded bg-ink/10 px-1">OPENAI_API_KEY</code> is configured.
+              The gates at the Sample stage come from a real, small language model running entirely in your browser — no server, no key, no cost. Every level is
+              written live, token by token, and the tokens you pick change what comes next. Each level is longer, faster and more crowded than the last.
             </p>
             <Controls touch={touch} />
             <div className="rounded-xl bg-sun/60 p-4 text-sm leading-snug font-semibold">
-              Aim to build a six-token sentence. You lose coherence when you pick an improbable token or hit a black block.
+              Clear a level by writing its whole sentence. You lose coherence when you pick an improbable token or hit a black block. Your score carries into the
+              next level.
             </div>
+            <nav aria-label="Live levels" className="mt-auto">
+              <ol className="divide-y-2 divide-ink/10 border-y-2 border-ink/10">
+                {LIVE_LEVELS.map((l, i) => {
+                  const open = i <= liveUnlocked;
+                  return (
+                    <li key={l.name}>
+                      <button
+                        type="button"
+                        disabled={!open}
+                        onClick={() => onLive(i)}
+                        className={cn(
+                          "flex min-h-11 w-full items-center gap-3 px-1 text-left text-base font-bold",
+                          open ? "hover:bg-sun" : "cursor-not-allowed text-ink/60",
+                        )}
+                      >
+                        <span className="w-4">{i + 1}</span>
+                        <span className="flex-1">{l.name}</span>
+                        <span className="text-sm font-semibold">{l.passes} tokens</span>
+                        {!open && <span className="text-sm font-semibold">Locked</span>}
+                      </button>
+                    </li>
+                  );
+                })}
+              </ol>
+            </nav>
           </>
         )}
       </div>
@@ -221,7 +251,7 @@ export function PauseScreen({
   onRestart: () => void;
   onQuit: () => void;
 }) {
-  const title = s.mode === "live" ? "Live run" : `Level ${s.levelIndex + 1}: ${getLevel(s.levelIndex).level.name}`;
+  const title = s.mode === "live" ? `Live level ${s.levelIndex + 1}: ${getLiveLevel(s.levelIndex).name}` : `Level ${s.levelIndex + 1}: ${getLevel(s.levelIndex).level.name}`;
   return (
     <Panel label="Paused">
       <H2>Paused</H2>
@@ -253,12 +283,19 @@ export function ClearScreen({ s, onNext, onQuit }: { s: Snapshot; onNext: () => 
   const wrong = s.output.filter((o) => !o.ok).length;
   const isLive = s.mode === "live";
   const lesson = isLive
-    ? "In live mode you were steering a real language model. Unlikely picks still count as choices — the model has to keep going from them."
+    ? "In live mode you were steering a real language model running in your browser. Unlikely picks still count as choices — the model has to keep going from them. The next level is faster and more crowded."
     : getLevel(s.levelIndex).level.lesson;
-  const nextLabel = isLive ? "Play another live run" : s.levelIndex + 1 === LEVELS.length ? "Keep going, faster" : `Play level ${s.levelIndex + 2}`;
+  const nextLabel = isLive
+    ? s.levelIndex + 1 >= LIVE_LEVELS.length
+      ? `Play live level ${s.levelIndex + 2}, faster`
+      : `Play live level ${s.levelIndex + 2}`
+    : s.levelIndex + 1 === LEVELS.length
+      ? "Keep going, faster"
+      : `Play level ${s.levelIndex + 2}`;
   return (
     <Panel label="Run complete">
       <H2>{wrong === 0 ? "Sequence complete" : "Complete, with some invention"}</H2>
+      {isLive && <p className="text-lg font-bold">Live level {s.levelIndex + 1}: {getLiveLevel(s.levelIndex).name}</p>}
       <div>
         <ContextLine s={s} className="text-xl leading-relaxed sm:text-2xl" />
         {wrong > 0 && <p className="mt-2 text-base">Black tokens were unlikely picks. The model has to carry on from them anyway.</p>}
@@ -280,7 +317,7 @@ export function ClearScreen({ s, onNext, onQuit }: { s: Snapshot; onNext: () => 
 }
 
 export function OverScreen({ s, best, isBest, onRetry, onQuit }: { s: Snapshot; best: number; isBest: boolean; onRetry: () => void; onQuit: () => void }) {
-  const label = s.mode === "live" ? "Another live run" : `Retry level ${s.levelIndex + 1}`;
+  const label = s.mode === "live" ? `Retry live level ${s.levelIndex + 1}` : `Retry level ${s.levelIndex + 1}`;
   return (
     <Panel label="Run over">
       <H2>Coherence lost</H2>
@@ -293,7 +330,7 @@ export function OverScreen({ s, best, isBest, onRetry, onQuit }: { s: Snapshot; 
         ]}
       />
       <p className="text-lg leading-snug">
-        {s.mode === "live" ? "Retry starts a fresh live run with a new seed." : `Retrying puts you back at the start of level ${s.levelIndex + 1} with the score you had there.`}
+        {s.mode === "live" ? `Retrying puts you back at the start of live level ${s.levelIndex + 1} with the score you had there, and a fresh seed.` : `Retrying puts you back at the start of level ${s.levelIndex + 1} with the score you had there.`}
       </p>
       <div className="flex flex-wrap gap-3">
         <Primary onClick={onRetry} wait={800}>{label}</Primary>

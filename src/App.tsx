@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import Hud from "./components/Hud";
 import { ClearScreen, OverScreen, PauseScreen, TitleScreen } from "./components/Screens";
 import { Engine, type Action, type Snapshot } from "./game/engine";
+import { getLiveLevel } from "./game/liverun";
 import { randomSeed } from "./game/livemodel";
 import { cn } from "./utils/cn";
 import { track } from "./utils/analytics";
@@ -50,6 +51,7 @@ export default function App() {
   const [best, setBest] = useState(() => load("nt-best"));
   const [isBest, setIsBest] = useState(false);
   const [unlocked, setUnlocked] = useState(() => load("nt-unlocked"));
+  const [liveUnlocked, setLiveUnlocked] = useState(() => load("nt-live-unlocked"));
 
   useEffect(() => {
     let dead = false;
@@ -97,6 +99,10 @@ export default function App() {
       save("nt-unlocked", levelIndex + 1);
       setUnlocked(levelIndex + 1);
     }
+    if (phase === "clear" && mode === "live" && levelIndex + 1 > load("nt-live-unlocked")) {
+      save("nt-live-unlocked", levelIndex + 1);
+      setLiveUnlocked(levelIndex + 1);
+    }
     const duration = Math.max(1, Math.round((performance.now() - startedAt.current) / 1000));
     track(phase === "clear" ? "run_complete" : "run_over", {
       mode,
@@ -110,25 +116,26 @@ export default function App() {
     });
   }, [phase, score, levelIndex, mode, s]);
 
-  const beginRun = useCallback((kind: "classic" | "live", levelOrSeed: number | string[]) => {
+  const startClassic = useCallback((l: number) => {
     setIsBest(false);
     startedAt.current = performance.now();
     gatesSinceStart.current = 0;
-    track("run_start", { mode: kind, levelIndex: typeof levelOrSeed === "number" ? levelOrSeed : -1 });
-    if (kind === "classic") {
-      levelStartScore.current = 0;
-      engine.current?.start(levelOrSeed as number, 0);
-    } else {
-      levelStartScore.current = 0;
-      engine.current?.startLive(levelOrSeed as string[], 0, 6);
-    }
+    levelStartScore.current = 0;
+    track("run_start", { mode: "classic", levelIndex: l });
+    engine.current?.start(l, 0);
   }, []);
 
-  const startClassic = useCallback((l: number) => beginRun("classic", l), [beginRun]);
-  const startLive = useCallback(() => {
+  /** Start a live stage. `carryScore` is the score at the start of the stage
+   *  (carried over from the previous live level, or the retry baseline). */
+  const startLive = useCallback((l: number, carryScore = 0) => {
+    setIsBest(false);
+    startedAt.current = performance.now();
+    gatesSinceStart.current = 0;
+    levelStartScore.current = carryScore;
+    track("run_start", { mode: "live", levelIndex: l });
     const seed = randomSeed(Math.random);
-    beginRun("live", seed);
-  }, [beginRun]);
+    engine.current?.startLive(seed, carryScore, getLiveLevel(l).passes, l);
+  }, []);
 
   const toggleMute = useCallback(() => {
     setMuted((m) => {
@@ -177,7 +184,7 @@ export default function App() {
     if (s.choices.total > gatesSinceStart.current) {
       const delta = s.choices.total - gatesSinceStart.current;
       gatesSinceStart.current = s.choices.total;
-      if (delta > 0) track("gate_resolved", { mode, stage: s.stage, right: s.choices.right, total: s.choices.total });
+      if (delta > 0) track("gate_resolved", { mode, levelIndex, stage: s.stage, right: s.choices.right, total: s.choices.total });
     }
   }, [s, mode]);
 
@@ -222,22 +229,22 @@ export default function App() {
         <canvas ref={canvas} className="absolute inset-0 size-full" aria-label="Game view" />
       </div>
 
-      {title && <TitleScreen best={best} unlocked={unlocked} touch={touch} onStart={startClassic} onLive={startLive} />}
+      {title && <TitleScreen best={best} unlocked={unlocked} liveUnlocked={liveUnlocked} touch={touch} onStart={startClassic} onLive={(l) => startLive(l)} />}
       {s && phase === "play" && <Hud s={s} touch={touch} muted={muted} onMute={toggleMute} onPause={() => engine.current?.pause()} />}
       {s && phase === "pause" && (
         <PauseScreen
           s={s}
           touch={touch}
           onResume={() => engine.current?.resume()}
-          onRestart={() => (s.mode === "live" ? startLive() : startClassic(levelIndex))}
+          onRestart={() => (s.mode === "live" ? startLive(levelIndex, levelStartScore.current) : startClassic(levelIndex))}
           onQuit={quit}
         />
       )}
       {s && phase === "clear" && (
-        <ClearScreen s={s} onNext={() => (s.mode === "live" ? startLive() : startClassic(levelIndex + 1))} onQuit={quit} />
+        <ClearScreen s={s} onNext={() => (s.mode === "live" ? startLive(levelIndex + 1, score) : startClassic(levelIndex + 1))} onQuit={quit} />
       )}
       {s && phase === "over" && (
-        <OverScreen s={s} best={best} isBest={isBest} onRetry={() => (s.mode === "live" ? startLive() : startClassic(levelIndex))} onQuit={quit} />
+        <OverScreen s={s} best={best} isBest={isBest} onRetry={() => (s.mode === "live" ? startLive(levelIndex, levelStartScore.current) : startClassic(levelIndex))} onQuit={quit} />
       )}
     </div>
   );
