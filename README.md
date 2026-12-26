@@ -47,11 +47,25 @@ the exact candidate sets you were shown), played back slowly with narration
 on each gate — "you picked X, top was Y". One button is both the replay and
 the explanation.
 
-**Best runs** — the title screen keeps the ten best finished runs on this
-device (localStorage only; nothing leaves the browser). Owner-only
-operational analytics (run starts/completions, gates, passes, prediction
-latency) go to Vercel Analytics and are visible only in the owner's Vercel
-dashboard — no public leaderboard, accounts or player data.
+**Global leaderboard** — both modes. When a run ends, its score publishes
+to a shared board under the player's chosen display name (kept on-device;
+no accounts or email), where it is compared against everyone else's
+published scores. Your own rows are highlighted. The board is backed by
+the `/api/leaderboard` serverless endpoint (Redis sorted sets, one overall
+board per mode plus one per level, with duplicate-run protection and basic
+rate-limiting). Only name + score + gates are ever sent. Separately,
+owner-only operational analytics (run starts/completions, gates, passes,
+prediction latency) go to Vercel Analytics and are visible **only** in the
+owner's Vercel dashboard — analytics stay private; the leaderboard is the
+public, multiplayer part by design.
+
+Owner setup (one time, to switch the global board on): create a free
+Redis database at upstash.com, then in Vercel → Project → Settings →
+Environment Variables set `UPSTASH_REDIS_REST_URL` and
+`UPSTASH_REDIS_REST_TOKEN` (server-side only — never in client code; see
+`.env.example`), and redeploy. Until those are set the API reports
+`configured: false` and the title screen falls back to "best runs on this
+device" from localStorage.
 
 Built with React, Vite, Tailwind CSS and three.js. All audio and art is
 synthesized in code — no external assets, and the production build is a

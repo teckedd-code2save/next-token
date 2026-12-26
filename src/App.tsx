@@ -7,6 +7,17 @@ import { randomSeed } from "./game/livemodel";
 import { cn } from "./utils/cn";
 import { track } from "./utils/analytics";
 import { loadBoard, recordRun, type RunEntry } from "./utils/leaderboard";
+import {
+  getPlayerName,
+  loadMyRunIds,
+  MAX_NAME_LENGTH,
+  newRunId,
+  publishScore as publishRemoteScore,
+  rememberMyRun,
+  setPlayerName,
+  type PublishState,
+  type RemoteEntry,
+} from "./utils/remoteBoard";
 
 const KEYS: Record<string, Action> = {
   ArrowLeft: "left",
@@ -58,6 +69,16 @@ export default function App() {
   const [unlocked, setUnlocked] = useState(() => load("nt-unlocked"));
   const [liveUnlocked, setLiveUnlocked] = useState(() => load("nt-live-unlocked"));
   const [board, setBoard] = useState<RunEntry[]>(() => loadBoard());
+  // Shared (global) leaderboard state: the player's display name, which of
+  // their runs are published (for row highlighting), and this run's
+  // publish status on the end screens.
+  const [playerName, setPlayerNameState] = useState(() => getPlayerName());
+  const [myRunIds, setMyRunIds] = useState<string[]>(() => loadMyRunIds());
+  const [publishState, setPublishState] = useState<PublishState>("idle");
+  const [publishRank, setPublishRank] = useState<number | null>(null);
+  /** The finished run awaiting publication, set once per run end. */
+  const pendingPublish = useRef<RemoteEntry | null>(null);
+  const publishInFlightFor = useRef<string | null>(null);
 
   useEffect(() => {
     let dead = false;
@@ -92,6 +113,28 @@ export default function App() {
   const levelIndex = s?.levelIndex ?? 0;
   const mode = s?.mode ?? "classic";
 
+  /** Publish one finished run to the global board. In-flight duplicates for
+   *  the same run are ignored; the server dedupes on runId as a backstop. */
+  const doPublish = useCallback((entry: RemoteEntry) => {
+    if (publishInFlightFor.current === entry.runId) return;
+    publishInFlightFor.current = entry.runId;
+    setPublishState("publishing");
+    void publishRemoteScore(entry).then((result) => {
+      publishInFlightFor.current = null;
+      if (result.status === "published") {
+        setPublishState("published");
+        setPublishRank(result.rank);
+        setMyRunIds(rememberMyRun(entry.runId));
+        track("leaderboard_publish", { mode: entry.mode, levelIndex: entry.levelIndex, score: entry.score, rank: result.rank ?? 0, duplicate: result.duplicate });
+      } else if (result.status === "unavailable") {
+        setPublishState("unavailable");
+        track("leaderboard_unavailable", { mode: entry.mode, levelIndex: entry.levelIndex });
+      } else {
+        setPublishState("error");
+      }
+    });
+  }, []);
+
   useEffect(() => {
     if (phase !== "clear" && phase !== "over") return;
     let isBestNow = false;
@@ -121,6 +164,23 @@ export default function App() {
           date: Date.now(),
         }),
       );
+      // Prepare this run for publication to the global board. If the player
+      // already has a name, publish straight away; otherwise the end screen
+      // offers the name + Publish controls.
+      const entry: RemoteEntry = {
+        name: getPlayerName(),
+        score,
+        mode,
+        levelIndex,
+        right: s?.choices.right ?? 0,
+        total: s?.choices.total ?? 0,
+        date: Date.now(),
+        runId: newRunId(),
+      };
+      pendingPublish.current = entry;
+      setPublishState("idle");
+      setPublishRank(null);
+      if (entry.name.trim().length >= 2) doPublish(entry);
     }
     const duration = Math.max(1, Math.round((performance.now() - startedAt.current) / 1000));
     track(phase === "clear" ? "run_complete" : "run_over", {
@@ -160,6 +220,26 @@ export default function App() {
     const seed = randomSeed(Math.random);
     engine.current?.startLive(seed, carryScore, getLiveLevel(l).passes, l);
   }, []);
+
+  /** Save the player's leaderboard name (kept raw in state while typing,
+   *  trimmed in storage). */
+  const onPlayerName = useCallback((name: string) => {
+    setPlayerNameState(name.slice(0, MAX_NAME_LENGTH));
+    setPlayerName(name);
+  }, []);
+
+  /** Publish the just-finished run under the given name (end-screen button). */
+  const onPublish = useCallback(
+    (name: string) => {
+      const entry = pendingPublish.current;
+      const clean = name.trim().slice(0, MAX_NAME_LENGTH);
+      if (!entry || clean.length < 2) return;
+      setPlayerName(clean);
+      setPlayerNameState(clean);
+      doPublish({ ...entry, name: clean });
+    },
+    [doPublish],
+  );
 
   /** Replay the just-finished run under the hood (same recording). */
   const startReplay = useCallback(() => {
@@ -261,7 +341,20 @@ export default function App() {
         <canvas ref={canvas} className="absolute inset-0 size-full" aria-label="Game view" />
       </div>
 
-      {title && <TitleScreen best={best} unlocked={unlocked} liveUnlocked={liveUnlocked} board={board} touch={touch} onStart={startClassic} onLive={(l) => startLive(l)} />}
+      {title && (
+        <TitleScreen
+          best={best}
+          unlocked={unlocked}
+          liveUnlocked={liveUnlocked}
+          board={board}
+          playerName={playerName}
+          onPlayerName={onPlayerName}
+          myRunIds={myRunIds}
+          touch={touch}
+          onStart={startClassic}
+          onLive={(l) => startLive(l)}
+        />
+      )}
       {s && (phase === "play" || phase === "replay") && <Hud s={s} touch={touch} muted={muted} onMute={toggleMute} onPause={() => engine.current?.pause()} />}
       {s && phase === "replay" && (
         <button
@@ -282,10 +375,32 @@ export default function App() {
         />
       )}
       {s && phase === "clear" && (
-        <ClearScreen s={s} onNext={() => (s.mode === "live" ? startLive(levelIndex + 1, score) : startClassic(levelIndex + 1))} onReplay={startReplay} onQuit={quit} />
+        <ClearScreen
+          s={s}
+          onNext={() => (s.mode === "live" ? startLive(levelIndex + 1, score) : startClassic(levelIndex + 1))}
+          onReplay={startReplay}
+          onQuit={quit}
+          playerName={playerName}
+          onPlayerName={onPlayerName}
+          onPublish={onPublish}
+          publishState={publishState}
+          publishRank={publishRank}
+        />
       )}
       {s && phase === "over" && (
-        <OverScreen s={s} best={best} isBest={isBest} onRetry={() => (s.mode === "live" ? startLive(levelIndex, levelStartScore.current) : startClassic(levelIndex))} onReplay={startReplay} onQuit={quit} />
+        <OverScreen
+          s={s}
+          best={best}
+          isBest={isBest}
+          onRetry={() => (s.mode === "live" ? startLive(levelIndex, levelStartScore.current) : startClassic(levelIndex))}
+          onReplay={startReplay}
+          onQuit={quit}
+          playerName={playerName}
+          onPlayerName={onPlayerName}
+          onPublish={onPublish}
+          publishState={publishState}
+          publishRank={publishRank}
+        />
       )}
     </div>
   );

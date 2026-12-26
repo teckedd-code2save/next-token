@@ -1,11 +1,11 @@
 /**
- * On-device best-runs leaderboard.
+ * On-device best-runs history.
  *
- * Deliberately local: entries live in this browser's localStorage and never
- * leave the device. There is no public/shared leaderboard (that would need
- * a server, accounts and moderation, none of which this static game has);
- * the owner-facing analytics are Vercel Analytics, visible only in the
- * owner's Vercel dashboard.
+ * These entries live in this browser's localStorage. They double as the
+ * fallback shown on the title screen until the shared (global) leaderboard
+ * database is connected — see remoteBoard.ts and api/leaderboard.mjs.
+ * Owner-only operational analytics are separate: Vercel Analytics, visible
+ * only in the owner's Vercel dashboard.
  */
 export interface RunEntry {
   score: number;

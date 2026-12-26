@@ -4,6 +4,7 @@ import { getLiveLevel, LIVE_LEVELS } from "../game/liverun";
 import { getLevel, LEVELS } from "../game/levels";
 import { cn } from "../utils/cn";
 import type { RunEntry } from "../utils/leaderboard";
+import { fetchGlobalBoard, MAX_NAME_LENGTH, type PublishState, type RemoteEntry } from "../utils/remoteBoard";
 import { ContextLine } from "./Hud";
 
 function Primary({ children, onClick, wait = 0 }: { children: ReactNode; onClick: () => void; wait?: number }) {
@@ -88,6 +89,9 @@ export function TitleScreen({
   unlocked,
   liveUnlocked,
   board,
+  playerName,
+  onPlayerName,
+  myRunIds,
   touch,
   onStart,
   onLive,
@@ -96,6 +100,9 @@ export function TitleScreen({
   unlocked: number;
   liveUnlocked: number;
   board: RunEntry[];
+  playerName: string;
+  onPlayerName: (name: string) => void;
+  myRunIds: string[];
   touch: boolean;
   onStart: (level: number) => void;
   onLive: (level: number) => void;
@@ -227,11 +234,74 @@ export function TitleScreen({
             </nav>
           </>
         )}
-        {board.length > 0 && (
-          <section aria-label="Best runs on this device" className="rounded-xl bg-ink/5 p-4">
-            <h2 className="text-sm font-extrabold tracking-wide">BEST RUNS ON THIS DEVICE</h2>
+        <GlobalBoardSection boardMode={mode} localBoard={board} playerName={playerName} onPlayerName={onPlayerName} myRunIds={myRunIds} />
+      </div>
+    </main>
+  );
+}
+
+/** Props for publishing the just-finished run to the global board. */
+export interface PublishProps {
+  playerName: string;
+  onPlayerName: (name: string) => void;
+  onPublish: (name: string) => void;
+  publishState: PublishState;
+  publishRank: number | null;
+}
+
+/** The published, everyone-compared board for the selected mode. Falls back
+ *  to this device's best runs until the owner connects the database. */
+function GlobalBoardSection({
+  boardMode,
+  localBoard,
+  playerName,
+  onPlayerName,
+  myRunIds,
+}: {
+  boardMode: "classic" | "live";
+  localBoard: RunEntry[];
+  playerName: string;
+  onPlayerName: (name: string) => void;
+  myRunIds: string[];
+}) {
+  const [configured, setConfigured] = useState<boolean | null>(null);
+  const [entries, setEntries] = useState<RemoteEntry[]>([]);
+  useEffect(() => {
+    let dead = false;
+    setConfigured(null);
+    void fetchGlobalBoard(boardMode, 10).then((r) => {
+      if (dead) return;
+      setConfigured(r.configured);
+      setEntries(r.entries);
+    });
+    return () => {
+      dead = true;
+    };
+  }, [boardMode]);
+
+  const mine = new Set(myRunIds);
+  return (
+    <section aria-label="Global leaderboard" className="rounded-xl bg-ink/5 p-4">
+      <h2 className="text-sm font-extrabold tracking-wide">GLOBAL LEADERBOARD — {boardMode === "live" ? "LIVE" : "CLASSIC"}</h2>
+      <label className="mt-3 flex items-center gap-2 text-sm font-semibold">
+        <span className="shrink-0">Playing as</span>
+        <input
+          value={playerName}
+          onChange={(e) => onPlayerName(e.target.value)}
+          placeholder="Your name"
+          maxLength={MAX_NAME_LENGTH}
+          aria-label="Your leaderboard name"
+          className="min-h-11 w-full min-w-0 rounded-lg border-2 border-ink/30 bg-white px-3 text-base font-bold focus:border-ink focus:outline-none"
+        />
+      </label>
+      <p className="mt-1 text-xs font-semibold text-ink/55">Finished runs publish under this name and are compared with everyone else's.</p>
+      {configured === null && <p className="mt-3 text-sm font-semibold text-ink/60">Loading published scores…</p>}
+      {configured === false && (
+        <>
+          <p className="mt-3 text-sm font-semibold text-ink/60">The global board is being connected. Best runs on this device:</p>
+          {localBoard.length > 0 ? (
             <ol className="mt-2 flex flex-col gap-1 text-sm font-semibold">
-              {board.slice(0, 5).map((e, i) => (
+              {localBoard.slice(0, 5).map((e, i) => (
                 <li key={`${e.date}-${i}`} className="flex items-baseline gap-2">
                   <span className="w-6 shrink-0">{i + 1}.</span>
                   <span className="narrow text-base font-extrabold">{e.score.toLocaleString("en-US")}</span>
@@ -241,10 +311,80 @@ export function TitleScreen({
                 </li>
               ))}
             </ol>
-          </section>
-        )}
+          ) : (
+            <p className="mt-2 text-sm font-semibold">Finish a run to set a score.</p>
+          )}
+        </>
+      )}
+      {configured === true && entries.length === 0 && (
+        <p className="mt-3 text-sm font-semibold text-ink/60">
+          No scores published yet in {boardMode === "live" ? "Live" : "Classic"} — finish a run and be the first.
+        </p>
+      )}
+      {configured === true && entries.length > 0 && (
+        <ol className="mt-3 flex flex-col gap-1 text-sm font-semibold">
+          {entries.map((e, i) => (
+            <li key={e.runId || `${e.name}-${e.date}-${i}`} className={cn("flex items-baseline gap-2 rounded px-1", mine.has(e.runId) && "bg-sun/70")}>
+              <span className="w-6 shrink-0">{i + 1}.</span>
+              <span className="min-w-0 flex-1 truncate">{e.name}</span>
+              <span className="narrow text-base font-extrabold">{e.score.toLocaleString("en-US")}</span>
+              <span className="text-ink/60">Lv {e.levelIndex + 1}</span>
+              <span className="text-ink/60">
+                {e.right}/{e.total}
+              </span>
+              <span className="text-ink/60">{e.date ? new Date(e.date).toLocaleDateString("en-GB", { day: "numeric", month: "short" }) : ""}</span>
+            </li>
+          ))}
+        </ol>
+      )}
+    </section>
+  );
+}
+
+/** name + Publish block on the end screens. */
+function PublishScore({ s, playerName, onPlayerName, onPublish, publishState, publishRank }: { s: Snapshot } & PublishProps) {
+  const [draft, setDraft] = useState(playerName);
+  const modeLabel = s.mode === "live" ? "Live" : "Classic";
+  if (publishState === "published") {
+    return (
+      <p className="text-base font-bold" role="status">
+        ✓ Published — #{publishRank ?? "—"} on the global {modeLabel} board.
+      </p>
+    );
+  }
+  if (publishState === "unavailable") {
+    return <p className="text-sm font-semibold text-ink/60">The global board isn't connected yet — this score is saved on this device.</p>;
+  }
+  const name = draft.trim();
+  const publishing = publishState === "publishing";
+  return (
+    <div>
+      <div className="flex flex-wrap items-center gap-2">
+        <input
+          value={draft}
+          onChange={(e) => setDraft(e.target.value.slice(0, MAX_NAME_LENGTH))}
+          placeholder="Leaderboard name"
+          aria-label="Leaderboard name"
+          maxLength={MAX_NAME_LENGTH}
+          disabled={publishing}
+          className="min-h-11 min-w-0 flex-1 rounded-xl border-2 border-ink bg-white px-3 text-base font-bold placeholder:text-ink/40 focus:outline-none disabled:opacity-60"
+        />
+        <button
+          type="button"
+          disabled={publishing || name.length < 2}
+          onClick={() => {
+            onPlayerName(name);
+            onPublish(name);
+          }}
+          className="min-h-11 rounded-xl border-2 border-ink bg-sun px-4 text-base font-extrabold hover:bg-ink hover:text-white active:translate-y-px disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          {publishing ? "Publishing…" : "Publish score"}
+        </button>
       </div>
-    </main>
+      <p className="mt-1 text-sm font-semibold text-ink/60">
+        {publishState === "error" ? "Couldn't publish — check the name and try again." : "Published scores are compared against everyone else on the global board."}
+      </p>
+    </div>
   );
 }
 
@@ -303,7 +443,7 @@ function Stats({ rows }: { rows: [string, string][] }) {
   );
 }
 
-export function ClearScreen({ s, onNext, onReplay, onQuit }: { s: Snapshot; onNext: () => void; onReplay: () => void; onQuit: () => void }) {
+export function ClearScreen({ s, onNext, onReplay, onQuit, ...publish }: { s: Snapshot; onNext: () => void; onReplay: () => void; onQuit: () => void } & PublishProps) {
   const wrong = s.output.filter((o) => !o.ok).length;
   const isLive = s.mode === "live";
   const lesson = isLive ? getLiveLevel(s.levelIndex).lesson : getLevel(s.levelIndex).level.lesson;
@@ -330,6 +470,7 @@ export function ClearScreen({ s, onNext, onReplay, onQuit }: { s: Snapshot; onNe
         ]}
       />
       <p className="text-lg leading-snug">{lesson}</p>
+      <PublishScore s={s} {...publish} />
       <div className="flex flex-wrap gap-3">
         <Primary onClick={onNext} wait={800}>{nextLabel}</Primary>
         <Secondary onClick={onReplay}>Replay under the hood</Secondary>
@@ -339,7 +480,7 @@ export function ClearScreen({ s, onNext, onReplay, onQuit }: { s: Snapshot; onNe
   );
 }
 
-export function OverScreen({ s, best, isBest, onRetry, onReplay, onQuit }: { s: Snapshot; best: number; isBest: boolean; onRetry: () => void; onReplay: () => void; onQuit: () => void }) {
+export function OverScreen({ s, best, isBest, onRetry, onReplay, onQuit, ...publish }: { s: Snapshot; best: number; isBest: boolean; onRetry: () => void; onReplay: () => void; onQuit: () => void } & PublishProps) {
   const label = s.mode === "live" ? `Retry live level ${s.levelIndex + 1}` : `Retry level ${s.levelIndex + 1}`;
   return (
     <Panel label="Run over">
@@ -355,6 +496,7 @@ export function OverScreen({ s, best, isBest, onRetry, onReplay, onQuit }: { s: 
       <p className="text-lg leading-snug">
         {s.mode === "live" ? `Retrying puts you back at the start of live level ${s.levelIndex + 1} with the score you had there, and a fresh seed.` : `Retrying puts you back at the start of level ${s.levelIndex + 1} with the score you had there.`}
       </p>
+      <PublishScore s={s} {...publish} />
       <div className="flex flex-wrap gap-3">
         <Primary onClick={onRetry} wait={800}>{label}</Primary>
         <Secondary onClick={onReplay}>Replay under the hood</Secondary>
