@@ -40,8 +40,7 @@ export const LEVELS: Level[] = [
       { text: " warm", others: [" loud", " taxed"] },
       { text: " mat", others: [" moon", " law"] },
     ],
-    lesson:
-      "A language model writes one token at a time. Each pass through the network produces a single token, and that token joins the input for the next pass.",
+    lesson: "",
   },
   {
     name: "Subword pieces",
@@ -59,8 +58,7 @@ export const LEVELS: Level[] = [
       { text: " very", others: [" sofa", " blue"] },
       { text: " well", others: [" wall", " late"] },
     ],
-    lesson:
-      "“Penguins” isn't one token. Rare words get split into common pieces, so a vocabulary of around 100,000 pieces can spell anything.",
+    lesson: "",
   },
   {
     name: "What is “it”?",
@@ -80,8 +78,7 @@ export const LEVELS: Level[] = [
       { text: " the", others: [" they", " an"] },
       { text: " shelf", others: [" shell", " self"] },
     ],
-    lesson:
-      "Attention lets “it” look back at every earlier token and pull meaning from the right one. Without it, “it” is just two letters.",
+    lesson: "",
   },
   {
     name: "Closing brackets",
@@ -99,8 +96,7 @@ export const LEVELS: Level[] = [
       { text: "i", others: ["in", "j"] },
       { text: ")", others: ["]", "("] },
     ],
-    lesson:
-      "Code is only more text to a language model. It closes the bracket because attention still sees the one that was opened.",
+    lesson: "",
   },
   {
     name: "Good night in French",
@@ -118,8 +114,7 @@ export const LEVELS: Level[] = [
       { text: "”", others: ["“", "‘"] },
       { text: ".", others: [",", "?"] },
     ],
-    lesson:
-      "“Jour” usually follows “bon”, but the token “night” outweighs it. Context shifts the probabilities away from the common answer.",
+    lesson: "",
   },
   {
     name: "Tempting wrong answer",
@@ -139,8 +134,7 @@ export const LEVELS: Level[] = [
       { text: ", not", others: [", now", ", and"] },
       { text: " Sydney", others: [" sidney", " Sweden"] },
     ],
-    lesson:
-      "Sydney appears in text far more often than Canberra. A model that leans on frequency will say it with confidence, and that is a hallucination.",
+    lesson: "",
   },
   {
     name: "Feeding yourself",
@@ -162,8 +156,7 @@ export const LEVELS: Level[] = [
       { text: " next", others: [" nest", " text"] },
       { text: " input", others: [" output", " insect"] },
     ],
-    lesson:
-      "That sentence describes the whole trick. Predict one token, append it, run again. This loop is called autoregression.",
+    lesson: "",
   },
 ];
 

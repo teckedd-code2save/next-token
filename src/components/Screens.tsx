@@ -470,20 +470,36 @@ export function fullGeneratedSentence(s: Pick<Snapshot, "tokens" | "output" | "r
   for (const o of s.output) {
     const label = o.text.trim();
     if (!label) continue;
-    if (/^[.,!?;:)]/.test(label)) out += label;
-    else if (out && !/[(\[]$/.test(out) && !/\s$/.test(out)) out += ` ${label}`;
+    if (/^[.,!?;:)\]}”’]/.test(label)) out += label;
+    else if (out && !/[\s(\[{“‘]$/.test(out)) out += ` ${label}`;
     else out += label;
   }
   return out.trim();
 }
 
-function GeneratedSentence({ s }: { s: Snapshot }) {
+/** One-line recap of this specific run, from its recording/output. */
+export function completionRecap(s: Pick<Snapshot, "mode" | "output" | "recording">): string {
+  const sampleGates = s.recording?.gates.filter((g) => g.kind === "sample") ?? [];
+  const generated = sampleGates.length > 0 ? sampleGates.length : s.output.length;
+  const topPicks = sampleGates.length > 0 ? sampleGates.filter((g) => g.picked === g.correct).length : s.output.filter((o) => o.ok).length;
+  const inventions = Math.max(0, generated - topPicks);
+  const last = s.output[s.output.length - 1]?.text.trim();
+  const tail = last ? ` Last pick: “${last}”.` : "";
+  if (s.mode === "live") {
+    return `${generated} tokens generated · ${topPicks} top picks · ${inventions} ${inventions === 1 ? "invention" : "inventions"}.${tail}`;
+  }
+  return `${generated} tokens written · ${topPicks} matched.${tail}`;
+}
+
+/** The just-completed sentence plus a recap of how this run actually went. */
+function CompletionRecap({ s }: { s: Snapshot }) {
   const sentence = fullGeneratedSentence(s);
   if (!sentence) return null;
   return (
-    <section aria-label="Generated sentence" className="rounded-xl border-2 border-ink bg-sun/50 p-4">
-      <h3 className="text-sm font-extrabold tracking-wide">GENERATED SENTENCE</h3>
+    <section aria-label="Completed sentence" className="rounded-xl border-2 border-ink bg-sun/50 p-4">
+      <h3 className="text-sm font-extrabold tracking-wide">{s.mode === "live" ? "GENERATED SENTENCE" : "COMPLETED SENTENCE"}</h3>
       <p className="mt-1 text-lg leading-snug font-bold whitespace-pre-wrap">“{sentence}”</p>
+      <p className="mt-1 text-sm font-semibold text-ink/70">{completionRecap(s)}</p>
     </section>
   );
 }
@@ -546,7 +562,6 @@ function Stats({ rows }: { rows: [string, string][] }) {
 export function ClearScreen({ s, onNext, onReplay, onQuit, ...publish }: { s: Snapshot; onNext: () => void; onReplay: () => void; onQuit: () => void } & PublishProps) {
   const wrong = s.output.filter((o) => !o.ok).length;
   const isLive = s.mode === "live";
-  const lesson = isLive ? getLiveLevel(s.levelIndex).lesson : getLevel(s.levelIndex).level.lesson;
   const nextLabel = "Next level";
   return (
     <Panel label="Run complete">
@@ -564,7 +579,7 @@ export function ClearScreen({ s, onNext, onReplay, onQuit, ...publish }: { s: Sn
         ]}
       />
       <MistakeReview s={s} />
-      {lesson ? <p className="text-lg leading-snug">{lesson}</p> : isLive ? <GeneratedSentence s={s} /> : null}
+      <CompletionRecap s={s} />
       <PublishScore s={s} {...publish} />
       <div className="flex flex-wrap gap-3">
         <Primary onClick={onNext} wait={800}>{nextLabel}</Primary>

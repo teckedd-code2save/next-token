@@ -7,7 +7,7 @@ autoregressive sampling — and the tokens you pick steer what gets written.
 Two modes:
 
 - **Classic** — hand-designed levels that each teach one piece of how
-  inference works, with lessons on the results screen.
+  inference works, with the completed sentence and a recap of your play on the results screen.
 - **Live** — real autoregressive next-token prediction from a small language
   model that runs entirely in your browser (a 4-gram model with backoff to
   trigrams, bigrams and unigrams, plus a repetition penalty, trained on
@@ -16,7 +16,7 @@ Two modes:
   candidates with their probabilities (the top token plus two sampled from
   the next ranks), the token you pick is fed back as the next input, and the
   sentence you build is never written down anywhere in advance. Each live
-  stage ends with its own lesson.
+  stage ends by showing the full sentence you generated and a recap of your picks.
 
 **Accurate description:** a 3D browser runner in which you are a token
 passing through a language model's inference pipeline — tokenize, embed,
