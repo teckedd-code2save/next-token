@@ -144,7 +144,7 @@ export function TitleScreen({
         {mode === "classic" ? (
           <>
             <div className="flex flex-wrap items-center gap-x-5 gap-y-3">
-              <Primary onClick={() => onStart(next)}>{next === 0 ? "Play" : `Play level ${next + 1}`}</Primary>
+              <Primary onClick={() => onStart(next)}>{`Play ${next + 1}`}</Primary>
               {best > 0 && (
                 <div className="leading-tight">
                   <div className="text-sm font-semibold">Best score</div>
@@ -185,7 +185,7 @@ export function TitleScreen({
         ) : (
           <>
             <div className="flex flex-wrap items-center gap-x-5 gap-y-3">
-              <Primary onClick={() => onLive(nextLive)}>{nextLive === 0 ? "Start live level 1" : `Play live level ${nextLive + 1}`}</Primary>
+              <Primary onClick={() => onLive(nextLive)}>{`Play ${nextLive + 1}`}</Primary>
               {best > 0 && (
                 <div className="leading-tight">
                   <div className="text-sm font-semibold">Best score</div>
@@ -494,7 +494,7 @@ export function PauseScreen({
       <div className="flex flex-wrap gap-3">
         <Primary onClick={onResume}>Resume</Primary>
         <Secondary onClick={onRestart}>Restart</Secondary>
-        <Secondary onClick={onQuit}>Quit to menu</Secondary>
+        <Secondary onClick={onQuit}>Main menu</Secondary>
       </div>
     </Panel>
   );
@@ -517,13 +517,7 @@ export function ClearScreen({ s, onNext, onReplay, onQuit, ...publish }: { s: Sn
   const wrong = s.output.filter((o) => !o.ok).length;
   const isLive = s.mode === "live";
   const lesson = isLive ? getLiveLevel(s.levelIndex).lesson : getLevel(s.levelIndex).level.lesson;
-  const nextLabel = isLive
-    ? s.levelIndex + 1 >= LIVE_LEVELS.length
-      ? `Play live level ${s.levelIndex + 2}, faster`
-      : `Play live level ${s.levelIndex + 2}`
-    : s.levelIndex + 1 === LEVELS.length
-      ? "Keep going, faster"
-      : `Play level ${s.levelIndex + 2}`;
+  const nextLabel = "Next level";
   return (
     <Panel label="Run complete">
       <H2>{wrong === 0 ? "Sequence complete" : "Complete, with some invention"}</H2>
@@ -544,7 +538,7 @@ export function ClearScreen({ s, onNext, onReplay, onQuit, ...publish }: { s: Sn
       <PublishScore s={s} {...publish} />
       <div className="flex flex-wrap gap-3">
         <Primary onClick={onNext} wait={800}>{nextLabel}</Primary>
-        <Secondary onClick={onReplay}>Replay under the hood</Secondary>
+        <Secondary onClick={onReplay}>Replay</Secondary>
         <Secondary onClick={onQuit}>Main menu</Secondary>
       </div>
     </Panel>
@@ -552,7 +546,7 @@ export function ClearScreen({ s, onNext, onReplay, onQuit, ...publish }: { s: Sn
 }
 
 export function OverScreen({ s, best, isBest, onRetry, onReplay, onQuit, ...publish }: { s: Snapshot; best: number; isBest: boolean; onRetry: () => void; onReplay: () => void; onQuit: () => void } & PublishProps) {
-  const label = s.mode === "live" ? `Retry live level ${s.levelIndex + 1}` : `Retry level ${s.levelIndex + 1}`;
+  const label = "Retry";
   return (
     <Panel label="Run over">
       <H2>Coherence lost</H2>
@@ -571,7 +565,7 @@ export function OverScreen({ s, best, isBest, onRetry, onReplay, onQuit, ...publ
       <PublishScore s={s} {...publish} />
       <div className="flex flex-wrap gap-3">
         <Primary onClick={onRetry} wait={800}>{label}</Primary>
-        <Secondary onClick={onReplay}>Replay under the hood</Secondary>
+        <Secondary onClick={onReplay}>Replay</Secondary>
         <Secondary onClick={onQuit}>Main menu</Secondary>
       </div>
     </Panel>
