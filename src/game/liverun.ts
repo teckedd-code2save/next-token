@@ -36,8 +36,8 @@ export interface PassCtx {
   /** Shortens each decode pass on long stages so more tokens stay playable. */
   embedScale: number;
   appendScale: number;
-  /** Inference (live) vs training loop theming for titles/asks. */
-  theme: "inference" | "training";
+  /** Inference vs training vs quantization theming for titles/asks. */
+  theme: "inference" | "training" | "quantize";
 }
 
 function pick<T>(arr: T[], rng: () => number) {
@@ -249,6 +249,31 @@ export function getTrainingLevel(index: number): LiveLevel {
   return { ...last, diff: { ...last.diff, speed: Math.min(33, last.diff.speed + (index - 2) * 0.7) } };
 }
 
+/** Quantization stages: shrink a trained model, check the output survives. */
+export const QUANTIZE_LEVELS: LiveLevel[] = [
+  {
+    name: "32 to 8 bit", passes: 6,
+    diff: { speed: 15, gate: 2.3, read: 3.6, row: 1.25, rows: 5, clutter: 0, topP: 0.74, temperature: 0, hint: 1, trickyTokens: 0, movers: 0 },
+    lesson: "",
+  },
+  {
+    name: "8 to 4 bit", passes: 8,
+    diff: { speed: 18, gate: 2.1, read: 3.4, row: 1.15, rows: 6, clutter: 0.25, topP: 0.68, temperature: 0.1, hint: 0.5, trickyTokens: 0.25, movers: 0.05 },
+    lesson: "",
+  },
+  {
+    name: "Ship small", passes: 10,
+    diff: { speed: 21, gate: 2.0, read: 3.2, row: 1.1, rows: 7, clutter: 0.4, topP: 0.62, temperature: 0.2, hint: 0.25, trickyTokens: 0.35, movers: 0.1 },
+    lesson: "",
+  },
+];
+
+export function getQuantizeLevel(index: number): LiveLevel {
+  if (index < QUANTIZE_LEVELS.length) return QUANTIZE_LEVELS[index];
+  const last = QUANTIZE_LEVELS[QUANTIZE_LEVELS.length - 1];
+  return { ...last, diff: { ...last.diff, speed: Math.min(33, last.diff.speed + (index - 2) * 0.7) } };
+}
+
 export function nextCandidates(tokens: string[], rand: () => number = Math.random, strategy: LiveStrategy = "balanced"): Candidate[] {
   const ranked = model().predict(lmTokenize(tokens.join("")), 20);
   if (ranked.length <= 3) return ranked;
@@ -282,8 +307,8 @@ export function initialPredict(tokens: string[], strategy: LiveStrategy = "balan
   return nextCandidates(tokens, Math.random, strategy);
 }
 
-export function makeLiveTrack(seed: number, startingContext: string[], initialCandidates: Candidate[], maxPasses: number, levelIndex = 0, theme: "inference" | "training" = "inference"): Track & { _ctx: PassCtx; _maxPasses: number } {
-  const baseDiff: Difficulty = theme === "training" ? getTrainingLevel(levelIndex).diff : getLiveLevel(levelIndex).diff;
+export function makeLiveTrack(seed: number, startingContext: string[], initialCandidates: Candidate[], maxPasses: number, levelIndex = 0, theme: "inference" | "training" | "quantize" = "inference"): Track & { _ctx: PassCtx; _maxPasses: number } {
+  const baseDiff: Difficulty = theme === "training" ? getTrainingLevel(levelIndex).diff : theme === "quantize" ? getQuantizeLevel(levelIndex).diff : getLiveLevel(levelIndex).diff;
   // Longer stages write more tokens; compress each pass a little so a
   // 16-token stage is a few minutes, not ten. Reading time (diff.read) is
   // only trimmed gently — gates still need time to be read.
@@ -297,7 +322,7 @@ export function makeLiveTrack(seed: number, startingContext: string[], initialCa
   const rng = makeRng(seed);
   const track: Track = {
     level: {
-      name: theme === "training" ? `Training ${levelIndex + 1}: ${getTrainingLevel(levelIndex).name}` : `Live level ${levelIndex + 1}: ${getLiveLevel(levelIndex).name}`,
+      name: theme === "training" ? `Training ${levelIndex + 1}: ${getTrainingLevel(levelIndex).name}` : theme === "quantize" ? `Quantize ${levelIndex + 1}: ${getQuantizeLevel(levelIndex).name}` : `Live level ${levelIndex + 1}: ${getLiveLevel(levelIndex).name}`,
       tokens: startingContext,
       attention: [],
       output: [],
@@ -332,13 +357,13 @@ export function makeLiveTrack(seed: number, startingContext: string[], initialCa
       at += v * liveDiff.gate;
     }
     const end = at - v * liveDiff.gate + v * 0.8;
-    pushSection(track, { stage: "tokenize", title: theme === "training" ? "Dataset" : "Tokenize", pass: 0, start, end });
+    pushSection(track, { stage: "tokenize", title: theme === "quantize" ? "Weights" : "Tokenize", pass: 0, start, end });
     s = end;
   }
 
   buildDecodePass(track, ctx, s, startingContext.length, initialCandidates);
   track.finish = track.sections[track.sections.length - 1].end + v * 2;
-  pushSection(track, { stage: "loop", title: theme === "training" ? "Next" : "Append", pass: ctx.contextPieces.length, start: track.finish - v, end: track.finish + 3000, final: true });
+  pushSection(track, { stage: "loop", title: theme === "training" ? "Update" : theme === "quantize" ? "Ship" : "Append", pass: ctx.contextPieces.length, start: track.finish - v, end: track.finish + 3000, final: true });
   return Object.assign(track, { _ctx: ctx, _maxPasses: maxPasses });
 }
 
@@ -346,6 +371,11 @@ export function makeLiveTrack(seed: number, startingContext: string[], initialCa
  *  loss → backward → update instead of inference. */
 export function makeTrainingTrack(seed: number, startingContext: string[], initialCandidates: Candidate[], maxPasses: number, levelIndex = 0): Track & { _ctx: PassCtx; _maxPasses: number } {
   return makeLiveTrack(seed, startingContext, initialCandidates, maxPasses, levelIndex, "training");
+}
+
+/** Quantization-path track: same runner, compressing weights instead of learning. */
+export function makeQuantizeTrack(seed: number, startingContext: string[], initialCandidates: Candidate[], maxPasses: number, levelIndex = 0): Track & { _ctx: PassCtx; _maxPasses: number } {
+  return makeLiveTrack(seed, startingContext, initialCandidates, maxPasses, levelIndex, "quantize");
 }
 
 /**
@@ -389,13 +419,13 @@ function buildDecodePass(track: Track, ctx: PassCtx, start: number, pass: number
   };
   const orb = (at: number, x: number, y = 1) => track.orbs.push({ s: at, x, y, taken: false });
 
-  addSec("loop", ctx.theme === "training" ? "Next" : "Append", (secStart) => {
+  addSec("loop", ctx.theme === "training" ? "Update" : ctx.theme === "quantize" ? "Next chunk" : "Append", (secStart) => {
     const len = v * 1.8 * ctx.appendScale;
     for (let at = secStart + 5; at < secStart + len - 5; at += 3) orb(at, laneX(ctx.lastLane));
     return secStart + len;
   });
 
-  addSec("embed", ctx.theme === "training" ? "Forward" : "Embed", (secStart) => {
+  addSec("embed", ctx.theme === "training" ? "Embed + Position" : ctx.theme === "quantize" ? "Round" : "Embed", (secStart) => {
     const before = track.orbs.length;
     const len = v * 3.2 * ctx.embedScale;
     const wave = Math.max(34, v * 2.5);
@@ -411,7 +441,7 @@ function buildDecodePass(track: Track, ctx: PassCtx, start: number, pass: number
       ctx.lastLane = near;
       if (near !== 1 && k++ % 2 === 0) track.obstacles.push({ kind: "wall", s: at, lane: 2 - near, label: labelFor("embed", rng), done: false });
     }
-    if (rng() < 0.55) track.pickups.push({ kind: "cache", s: secStart + len - v * 0.45, lane: ctx.lastLane, label: "KV", done: false });
+    if (ctx.theme !== "quantize" && rng() < 0.55) track.pickups.push({ kind: "cache", s: secStart + len - v * 0.45, lane: ctx.lastLane, label: "KV", done: false });
     ctx.lastWasMove = false;
     track.sections[track.sections.length - 1].dims = track.orbs.length - before;
     return secStart + len;
@@ -419,7 +449,7 @@ function buildDecodePass(track: Track, ctx: PassCtx, start: number, pass: number
 
   {
     const q = recentKey(ctx);
-    addSec("attend", ctx.theme === "training" ? "Loss" : "Attend", (secStart) => {
+    addSec("attend", ctx.theme === "training" ? "Attention" : ctx.theme === "quantize" ? "Clip" : "Attend", (secStart) => {
       const at = secStart + v * diff.read;
       row(ctx, track, secStart + v * diff.read * 0.36, "attend", true);
       const correct = Math.floor(rng() * 3);
@@ -430,7 +460,17 @@ function buildDecodePass(track: Track, ctx: PassCtx, start: number, pass: number
         const src = l === correct ? 0 : l < correct ? 1 : 2;
         options.push({ label: all[src], weight: weights[src] });
       }
-      track.gates.push({ kind: "attend", s: at, options, correct, ask: ctx.theme === "training" ? "Which token was the target?" : "What was the last token?", index: 0, picked: null });
+      track.gates.push({
+        kind: "attend", s: at, options, correct, index: 0, picked: null,
+        ask:
+          ctx.theme === "training"
+            ? ["Q·K: which key matches the query?", "softmax: which value is gathered?", "Which earlier token feeds this one?"][pass % 3]
+            : ctx.theme === "quantize"
+              ? pass % 2
+                ? "Scale: which value fits the step grid?"
+                : "Clip: which value fits the range?"
+              : "What was the last token?",
+      });
       track.solutions.push({ s: at, lane: correct });
       ctx.lastLane = correct;
       ctx.lastWasMove = false;
@@ -438,7 +478,7 @@ function buildDecodePass(track: Track, ctx: PassCtx, start: number, pass: number
     });
   }
 
-  addSec("transform", ctx.theme === "training" ? "Backward" : "Transform", (secStart) => {
+  addSec("transform", ctx.theme === "training" ? "Feed-forward" : ctx.theme === "quantize" ? "Quantize" : "Transform", (secStart) => {
     const gap = v * diff.row;
     let at = secStart + v * 0.8;
     const rows = diff.rows;
@@ -462,8 +502,8 @@ function buildDecodePass(track: Track, ctx: PassCtx, start: number, pass: number
     return at;
   });
 
-  addSec("sample", ctx.theme === "training" ? "Update" : "Sample", (secStart) => {
-    addSampleGate(track, ctx, secStart, pass, preds, ctx.theme === "training" ? "Update: pick the learned prediction" : "Pick the most likely token");
+  addSec("sample", ctx.theme === "training" ? "Loss" : ctx.theme === "quantize" ? "Quality check" : "Sample", (secStart) => {
+    addSampleGate(track, ctx, secStart, pass, preds, ctx.theme === "training" ? "Head: pick the prediction that cuts loss" : ctx.theme === "quantize" ? "Quality check: pick the closest output" : "Pick the most likely token");
     return secStart + v * 0.5;
   });
 }

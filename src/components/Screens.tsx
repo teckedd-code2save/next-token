@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { GateLogEntry, Snapshot } from "../game/engine";
-import { getLiveLevel, getTrainingLevel, LIVE_LEVELS, TRAINING_LEVELS, type LiveStrategy } from "../game/liverun";
+import { getLiveLevel, getQuantizeLevel, getTrainingLevel, LIVE_LEVELS, QUANTIZE_LEVELS, TRAINING_LEVELS, type LiveStrategy } from "../game/liverun";
 import type { LiveTopic } from "../game/livemodel";
-import { getLevel, LEVELS } from "../game/levels";
+import { getLevel } from "../game/levels";
 import { cn } from "../utils/cn";
 import type { RunEntry } from "../utils/leaderboard";
 import { fetchGlobalBoard, MAX_NAME_LENGTH, type PublishState, type RemoteEntry } from "../utils/remoteBoard";
@@ -87,43 +87,43 @@ function ModePill({ active, onClick, icon, title, sub }: { active: boolean; onCl
 
 export function TitleScreen({
   best,
-  unlocked,
   liveUnlocked,
   board,
   playerName,
   onPlayerName,
   myRunIds,
   touch,
-  onStart,
   onLive,
   trainingUnlocked,
+  quantizeUnlocked,
   liveStrategy,
   onLiveStrategy,
   liveTopic,
   onLiveTopic,
   onTraining,
+  onQuantize,
 }: {
   best: number;
-  unlocked: number;
   liveUnlocked: number;
   board: RunEntry[];
   playerName: string;
   onPlayerName: (name: string) => void;
   myRunIds: string[];
   touch: boolean;
-  onStart: (level: number) => void;
   onLive: (level: number) => void;
   trainingUnlocked: number;
+  quantizeUnlocked: number;
   liveStrategy: LiveStrategy;
   onLiveStrategy: (strategy: LiveStrategy) => void;
   liveTopic: LiveTopic;
   onLiveTopic: (topic: LiveTopic) => void;
   onTraining: (level: number) => void;
+  onQuantize: (level: number) => void;
 }) {
-  const next = Math.min(unlocked, LEVELS.length - 1);
   const nextLive = Math.min(liveUnlocked, LIVE_LEVELS.length - 1);
   const nextTraining = Math.min(trainingUnlocked, TRAINING_LEVELS.length - 1);
-  const [mode, setMode] = useState<"classic" | "live" | "training">("classic");
+  const nextQuantize = Math.min(quantizeUnlocked, QUANTIZE_LEVELS.length - 1);
+  const [tab, setTab] = useState<"infer" | "training" | "quantize">("infer");
   return (
     <main className="absolute inset-x-0 bottom-0 top-[34%] overflow-y-auto bg-white landscape:inset-y-0 landscape:right-auto landscape:w-[min(27rem,48vw)]">
       <div className="flex min-h-full flex-col gap-5 p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:gap-6 sm:p-8">
@@ -140,70 +140,29 @@ export function TitleScreen({
 
         <div role="group" aria-label="Game mode" className="flex gap-2">
           <ModePill
-            active={mode === "classic"}
-            onClick={() => setMode("classic")}
-            icon={<span aria-hidden>📖</span>}
-            title="Classic"
-            sub="Hand-designed levels that teach how inference works."
-          />
-          <ModePill
-            active={mode === "live"}
-            onClick={() => setMode("live")}
+            active={tab === "infer"}
+            onClick={() => setTab("infer")}
             icon={<span aria-hidden>✨</span>}
-            title="Live"
-            sub="Real autoregressive predictions — you steer what gets written."
+            title="Infer"
+            sub="Run a trained model — real predictions, one token at a time."
           />
           <ModePill
-            active={mode === "training"}
-            onClick={() => setMode("training")}
+            active={tab === "training"}
+            onClick={() => setTab("training")}
             icon={<span aria-hidden>🎓</span>}
             title="Training"
-            sub="Play the learning loop: data in, loss down, weights updated."
+            sub="Play the learning loop: embed, attend, loss, update."
+          />
+          <ModePill
+            active={tab === "quantize"}
+            onClick={() => setTab("quantize")}
+            icon={<span aria-hidden>🗜️</span>}
+            title="Quantize"
+            sub="Shrink the model, keep the quality."
           />
         </div>
 
-        {mode === "classic" ? (
-          <>
-            <div className="flex flex-wrap items-center gap-x-5 gap-y-3">
-              <Primary onClick={() => onStart(next)}>{`Level ${next + 1}`}</Primary>
-              {best > 0 && (
-                <div className="leading-tight">
-                  <div className="text-sm font-semibold">Best score</div>
-                  <div className="text-2xl font-extrabold">{best.toLocaleString("en-US")}</div>
-                </div>
-              )}
-            </div>
-            <Controls touch={touch} />
-            <p className="text-base leading-snug">
-              White helps you. <span className="rounded-[4px] bg-ink px-1.5 py-0.5 font-bold text-white">Black</span> breaks your coherence. Lose all four bars and the
-              run ends.
-            </p>
-            <nav aria-label="Levels" className="mt-auto">
-              <ol className="divide-y-2 divide-ink/10 border-y-2 border-ink/10">
-                {LEVELS.map((l, i) => {
-                  const open = i <= unlocked;
-                  return (
-                    <li key={l.name}>
-                      <button
-                        type="button"
-                        disabled={!open}
-                        onClick={() => onStart(i)}
-                        className={cn(
-                          "flex min-h-11 w-full items-center gap-3 px-1 text-left text-base font-bold",
-                          open ? "hover:bg-sun" : "cursor-not-allowed text-ink/60",
-                        )}
-                      >
-                        <span className="w-4">{i + 1}</span>
-                        <span className="flex-1">{l.name}</span>
-                        {!open && <span className="text-sm font-semibold">Locked</span>}
-                      </button>
-                    </li>
-                  );
-                })}
-              </ol>
-            </nav>
-          </>
-        ) : mode === "live" ? (
+        {tab === "infer" ? (
           <>
             <div className="flex flex-wrap items-center gap-x-5 gap-y-3">
               <Primary onClick={() => onLive(nextLive)}>{`Level ${nextLive + 1}`}</Primary>
@@ -282,7 +241,7 @@ export function TitleScreen({
               </ol>
             </nav>
           </>
-        ) : (
+        ) : tab === "training" ? (
           <>
             <div className="flex flex-wrap items-center gap-x-5 gap-y-3">
               <Primary onClick={() => onTraining(nextTraining)}>{`Level ${nextTraining + 1}`}</Primary>
@@ -327,8 +286,54 @@ export function TitleScreen({
               </ol>
             </nav>
           </>
+        ) : (
+          <>
+            <div className="flex flex-wrap items-center gap-x-5 gap-y-3">
+              <Primary onClick={() => onQuantize(nextQuantize)}>{`Level ${nextQuantize + 1}`}</Primary>
+              {best > 0 && (
+                <div className="leading-tight">
+                  <div className="text-sm font-semibold">Best score</div>
+                  <div className="text-2xl font-extrabold">{best.toLocaleString("en-US")}</div>
+                </div>
+              )}
+            </div>
+            <p className="text-base leading-snug">
+              Take a trained model and shrink it without wrecking it: round the weights to a grid, clip the outliers, store
+              small ints, then check the output still matches the original — the same runner, compressing instead of generating.
+            </p>
+            <Controls touch={touch} />
+            <div className="rounded-xl bg-sun/60 p-4 text-sm leading-snug font-semibold">
+              Each pass compresses one chunk. Pick the value that fits the range, and finish with the output closest to the
+              full-precision original.
+            </div>
+            <nav aria-label="Quantize levels" className="mt-auto">
+              <ol className="divide-y-2 divide-ink/10 border-y-2 border-ink/10">
+                {QUANTIZE_LEVELS.map((l, i) => {
+                  const open = i <= quantizeUnlocked;
+                  return (
+                    <li key={l.name}>
+                      <button
+                        type="button"
+                        disabled={!open}
+                        onClick={() => onQuantize(i)}
+                        className={cn(
+                          "flex min-h-11 w-full items-center gap-3 px-1 text-left text-base font-bold",
+                          open ? "hover:bg-sun" : "cursor-not-allowed text-ink/60",
+                        )}
+                      >
+                        <span className="w-4">{i + 1}</span>
+                        <span className="flex-1">{l.name}</span>
+                        <span className="text-sm font-semibold">{l.passes} tokens</span>
+                        {!open && <span className="text-sm font-semibold">Locked</span>}
+                      </button>
+                    </li>
+                  );
+                })}
+              </ol>
+            </nav>
+          </>
         )}
-        <GlobalBoardSection boardMode={mode} localBoard={board} playerName={playerName} onPlayerName={onPlayerName} myRunIds={myRunIds} />
+        <GlobalBoardSection boardMode={tab === "training" ? "training" : tab === "quantize" ? "quantize" : "live"} localBoard={board} playerName={playerName} onPlayerName={onPlayerName} myRunIds={myRunIds} />
       </div>
     </main>
   );
@@ -352,7 +357,7 @@ function GlobalBoardSection({
   onPlayerName,
   myRunIds,
 }: {
-  boardMode: "classic" | "live" | "training";
+  boardMode: "classic" | "live" | "training" | "quantize";
   localBoard: RunEntry[];
   playerName: string;
   onPlayerName: (name: string) => void;
@@ -376,7 +381,7 @@ function GlobalBoardSection({
   const mine = new Set(myRunIds);
   return (
     <section aria-label="Global leaderboard" className="rounded-xl bg-ink/5 p-4">
-      <h2 className="text-sm font-extrabold tracking-wide">GLOBAL LEADERBOARD — {boardMode === "live" ? "LIVE" : boardMode === "training" ? "TRAINING" : "CLASSIC"}</h2>
+      <h2 className="text-sm font-extrabold tracking-wide">GLOBAL LEADERBOARD — {boardMode === "live" ? "LIVE" : boardMode === "training" ? "TRAINING" : boardMode === "quantize" ? "QUANTIZE" : "CLASSIC"}</h2>
       <label className="mt-3 flex items-center gap-2 text-sm font-semibold">
         <span className="shrink-0">Playing as</span>
         <input
@@ -399,7 +404,7 @@ function GlobalBoardSection({
                 <li key={`${e.date}-${i}`} className="flex items-baseline gap-2">
                   <span className="w-6 shrink-0">{i + 1}.</span>
                   <span className="narrow text-base font-extrabold">{e.score.toLocaleString("en-US")}</span>
-                  <span className="flex-1">{e.mode === "live" ? `Live level ${e.levelIndex + 1}` : e.mode === "training" ? `Training level ${e.levelIndex + 1}` : `Classic level ${e.levelIndex + 1}`}</span>
+                  <span className="flex-1">{e.mode === "live" ? `Live level ${e.levelIndex + 1}` : e.mode === "training" ? `Training level ${e.levelIndex + 1}` : e.mode === "quantize" ? `Quantize level ${e.levelIndex + 1}` : `Classic level ${e.levelIndex + 1}`}</span>
                   <span className="text-ink/60">{e.right}/{e.total}</span>
                   <span className="text-ink/60">{new Date(e.date).toLocaleDateString("en-GB", { day: "numeric", month: "short" })}</span>
                 </li>
@@ -412,7 +417,7 @@ function GlobalBoardSection({
       )}
       {configured === true && entries.length === 0 && (
         <p className="mt-3 text-sm font-semibold text-ink/60">
-          No scores published yet in {boardMode === "live" ? "Live" : boardMode === "training" ? "Training" : "Classic"} — finish a run and be the first.
+          No scores published yet in {boardMode === "live" ? "Live" : boardMode === "training" ? "Training" : boardMode === "quantize" ? "Quantize" : "Classic"} — finish a run and be the first.
         </p>
       )}
       {configured === true && entries.length > 0 && (
@@ -438,7 +443,7 @@ function GlobalBoardSection({
 /** name + Publish block on the end screens. */
 function PublishScore({ s, playerName, onPlayerName, onPublish, publishState, publishRank }: { s: Snapshot } & PublishProps) {
   const [draft, setDraft] = useState(playerName);
-  const modeLabel = s.mode === "live" ? "Live" : s.mode === "training" ? "Training" : "Classic";
+  const modeLabel = s.mode === "live" ? "Live" : s.mode === "training" ? "Training" : s.mode === "quantize" ? "Quantize" : "Classic";
   if (publishState === "published") {
     return (
       <p className="text-base font-bold" role="status">
@@ -508,10 +513,17 @@ function pctLabel(weights: number[], i: number): string {
 function MistakeReview({ s }: { s: Snapshot }) {
   const gates = s.recording?.gates ?? [];
   const isTraining = s.mode === "training";
-  const kindLabels = isTraining ? { tokenize: "Dataset", attend: "Loss", sample: "Update" } : GATE_KIND_LABEL;
+  const isQuantize = s.mode === "quantize";
+  const kindLabels = isTraining
+    ? { tokenize: "Tokenize", attend: "Attention", sample: "Loss" }
+    : isQuantize
+      ? { tokenize: "Weights", attend: "Clip", sample: "Check" }
+      : GATE_KIND_LABEL;
   const kindNotes = isTraining
-    ? { tokenize: "Wrong piece from the batch.", attend: "Prediction did not match the target.", sample: "Update choice missed the best step." }
-    : GATE_KIND_NOTE;
+    ? { tokenize: "Wrong piece split.", attend: "Wrong token attended to (Q·K scores).", sample: "Prediction raised the loss." }
+    : isQuantize
+      ? { tokenize: "Wrong piece read.", attend: "Value outside the clipping range.", sample: "Output drifted furthest from the original." }
+      : GATE_KIND_NOTE;
   const missed = gates.filter((g) => g.picked !== g.correct);
   const wrongOutput = s.output.filter((o) => !o.ok);
   if (missed.length === 0 && wrongOutput.length === 0) {
@@ -584,6 +596,9 @@ export function completionRecap(s: Pick<Snapshot, "mode" | "output" | "recording
   const inventions = Math.max(0, generated - topPicks);
   const last = s.output[s.output.length - 1]?.text.trim();
   const tail = last ? ` Last pick: “${last}”.` : "";
+  if (s.mode === "quantize") {
+    return `${generated} outputs · ${topPicks} matched.${tail}`;
+  }
   if (s.mode === "training") {
     return `${generated} predictions · ${topPicks} matched.${tail}`;
   }
@@ -601,7 +616,7 @@ function CompletionRecap({ s }: { s: Snapshot }) {
   if (!sentence) return null;
   return (
     <section aria-label="Completed sentence" className="rounded-xl border-2 border-ink bg-sun/50 p-4">
-      <h3 className="text-sm font-extrabold tracking-wide">{s.mode === "live" ? "GENERATED SENTENCE" : s.mode === "training" ? "LEARNED SENTENCE" : "COMPLETED SENTENCE"}</h3>
+      <h3 className="text-sm font-extrabold tracking-wide">{s.mode === "live" ? "GENERATED SENTENCE" : s.mode === "training" ? "LEARNED SENTENCE" : s.mode === "quantize" ? "QUANTIZED TEXT" : "COMPLETED SENTENCE"}</h3>
       <p className="mt-1 text-lg leading-snug font-bold whitespace-pre-wrap">“{sentence}”</p>
       <p className="mt-1 text-sm font-semibold text-ink/70">{completionRecap(s)}</p>
     </section>
@@ -635,7 +650,7 @@ export function PauseScreen({
   onRestart: () => void;
   onQuit: () => void;
 }) {
-  const title = s.mode === "live" ? `Live level ${s.levelIndex + 1}: ${getLiveLevel(s.levelIndex).name}` : s.mode === "training" ? `Training ${s.levelIndex + 1}: ${getTrainingLevel(s.levelIndex).name}` : `Level ${s.levelIndex + 1}: ${getLevel(s.levelIndex).level.name}`;
+  const title = s.mode === "live" ? `Live level ${s.levelIndex + 1}: ${getLiveLevel(s.levelIndex).name}` : s.mode === "training" ? `Training ${s.levelIndex + 1}: ${getTrainingLevel(s.levelIndex).name}` : s.mode === "quantize" ? `Quantize ${s.levelIndex + 1}: ${getQuantizeLevel(s.levelIndex).name}` : `Level ${s.levelIndex + 1}: ${getLevel(s.levelIndex).level.name}`;
   return (
     <Panel label="Paused">
       <H2>Paused</H2>
@@ -667,6 +682,7 @@ export function ClearScreen({ s, onNext, onReplay, onQuit, ...publish }: { s: Sn
   const wrong = s.output.filter((o) => !o.ok).length;
   const isLive = s.mode === "live";
   const isTraining = s.mode === "training";
+  const isQuantize = s.mode === "quantize";
   const nextLabel = "Next level";
   return (
     <Panel label="Run complete">
@@ -675,6 +691,8 @@ export function ClearScreen({ s, onNext, onReplay, onQuit, ...publish }: { s: Sn
         <p className="text-lg font-bold">Live level {s.levelIndex + 1}: {getLiveLevel(s.levelIndex).name}</p>
       ) : isTraining ? (
         <p className="text-lg font-bold">Training {s.levelIndex + 1}: {getTrainingLevel(s.levelIndex).name}</p>
+      ) : isQuantize ? (
+        <p className="text-lg font-bold">Quantize {s.levelIndex + 1}: {getQuantizeLevel(s.levelIndex).name}</p>
       ) : null}
       <div>
         <ContextLine s={s} className="text-xl leading-relaxed sm:text-2xl" />
