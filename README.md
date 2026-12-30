@@ -6,36 +6,41 @@ autoregressive sampling — and the tokens you pick steer what gets written.
 
 Three modes:
 
-- **Classic** — hand-designed levels that each teach one piece of how
-  inference works, with the completed sentence and a recap of your play on the results screen.
-- **Live** — real autoregressive next-token prediction from a small language
-  model that runs entirely in your browser (a 4-gram model with backoff to
-  trigrams, bigrams and unigrams, plus a repetition penalty, trained on
-  ~700 baked-in sentences). No
-  server, no API key, no cost: the gates at the Sample stage are the model's
-  candidates with their probabilities (the top token plus two sampled from
-  the next ranks), the token you pick is fed back as the next input, and the
-  sentence you build is never written down anywhere in advance. Each live
-  stage ends by showing the full sentence you generated and a recap of your picks.
-  Pick a **sampling strategy** (Greedy: always the top token; Balanced: top
-  token plus two sampled from the next ranks; Wild: a wider, flattened pool
-  that reaches for unlikely tokens) and a **topic path** (Story, Code,
-  Critters or Model) that seeds where your sentence starts. KV-cache pickups
-  along the track store the past so the next gate's probabilities are shown.
-- **Training** — the same runner, learning instead of generating: Dataset →
-  Forward → Loss → Backward → Update → Next. Short target sentences are
-  taught a pass at a time (First epoch, Lower loss, Generalise), with the
-  learned sentence and a matched-picks recap on the results screen.
+- **Infer** (the default) — real autoregressive next-token prediction from a
+  small language model that runs entirely in your browser (a 4-gram model
+  with backoff to trigrams, bigrams and unigrams, plus a repetition penalty,
+  trained on ~700 baked-in sentences). No server, no API key, no cost: the
+  gates at the Sample stage are the model's candidates with their
+  probabilities, the token you pick is fed back as the next input, and the
+  sentence you build is never written down anywhere in advance. Each infer
+  stage ends by showing the full sentence you generated and a recap of your
+  picks. Pick a **sampling strategy** (Greedy: always the top token;
+  Balanced: top token plus two sampled from the next ranks; Wild: a wider,
+  flattened pool that reaches for unlikely tokens) and a **topic path**
+  (Story, Code, Critters or Model) that seeds where your sentence starts.
+  KV-cache pickups along the track store the past so the next gate's
+  probabilities are shown.
+- **Training** — the same runner, learning instead of generating, laid out
+  as a transformer block: Tokenize → Embed + Position → Attention
+  (Q·K → softmax → ×V) → Feed-forward + Norm → Loss (output head vs target)
+  → Backward + Update. Short target sentences are taught a pass at a time
+  (First epoch, Lower loss, Generalise), with the learned sentence and a
+  matched-picks recap on the results screen.
+- **Quantize** — take a trained model and shrink it: Weights → Round →
+  Clip → store as small ints → Quality check → Ship (32→8-bit, 8→4-bit,
+  Ship small), checking the output still matches the original.
 
 **Accurate description:** a 3D browser runner in which you are a token
 passing through a language model's inference pipeline — tokenize, embed,
 attend, transform, sample, append — and looping around again, one generated
 token per pass. *Sampling* is only the choosing step at the end of each pass
 (pick from the model's probability distribution; the top pick is greedy
-decoding); *generation* is the whole loop repeating. Classic mode hand-authors
-its levels to teach each stage; Live mode generates its text for real,
-autoregressively, from the in-browser 4-gram model, so your picks literally
-write the next tokens. It is a faithful miniature, not a full transformer:
+decoding); *generation* is the whole loop repeating. Infer mode generates its text for
+real, autoregressively, from the in-browser 4-gram model — the hand-authored
+Guided levels were retired from the title screen once Live proved out (the
+engine still supports them, so old boards and replays keep working) — so
+your picks literally write the next tokens. Training and Quantize reuse the
+same runner loop with learning- and compression-themed stages. It is a faithful miniature, not a full transformer:
 one pass stands in for dozens of layers and many attention heads, the prompt
 is replayed each pass (KV pickups teach the idea of storing keys and values
 instead of recomputing them), and the HUD labels
@@ -44,7 +49,7 @@ time). Finished runs publish to a shared global leaderboard; the owner's
 analytics stay private. Keyboard and touch controls, synthesized audio, no
 accounts, no server costs to the player.
 
-Live Mode has seven stages that get harder — longer sentences, higher speed,
+Infer mode has seven stages that get harder — longer sentences, higher speed,
 more obstacles, moving walls, and probability hints that fade away:
 
 | Level | Name | Tokens |
@@ -63,17 +68,19 @@ game loop, scoring and movement run in all three modes. Choosing a plausible
 but unlikely token (probability ≥ 15%) earns a surprise bonus — it bends the
 sentence somewhere new without breaking coherence.
 
-Training mode has three stages that mirror the first live levels' difficulty:
+Training has three stages that mirror the first infer levels' difficulty:
 First epoch (6 tokens), Lower loss (8) and Generalise (10), unlocking the same
-way and sharing the leaderboard treatment.
+way and sharing the leaderboard treatment. Quantize has three stages on the
+same pattern: 32→8 bit (6 tokens), 8→4 bit (8) and Ship small (10), each pass
+checked against the original full-precision output.
 
 **Replay under the hood** — every end screen offers a replay of the run you
-just played: the identical track seed, your own gate picks (and, in Live,
+just played: the identical track seed, your own gate picks (and, in Infer/Training/Quantize,
 the exact candidate sets you were shown), played back slowly with narration
 on each gate — "you picked X, top was Y". One button is both the replay and
 the explanation.
 
-**Global leaderboard** — both modes. When a run ends, its score publishes
+**Global leaderboard** — every mode. When a run ends, its score publishes
 to a shared board under the player's chosen display name (kept on-device;
 no accounts or email), where it is compared against everyone else's
 published scores. Your own rows are highlighted. The board is backed by

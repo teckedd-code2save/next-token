@@ -71,7 +71,7 @@ export function validateEntry(raw, now = Date.now()) {
   const score = Number(raw.score);
   if (!Number.isInteger(score) || score < 0 || score > MAX_SCORE) return { error: "bad_score" };
 
-  const mode = raw.mode === "classic" || raw.mode === "live" || raw.mode === "training" ? raw.mode : null;
+  const mode = raw.mode === "classic" || raw.mode === "live" || raw.mode === "training" || raw.mode === "quantize" ? raw.mode : null;
   if (!mode) return { error: "bad_mode" };
 
   const levelIndex = Number(raw.levelIndex);

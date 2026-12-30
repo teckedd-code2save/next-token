@@ -9,7 +9,7 @@
  */
 export interface RunEntry {
   score: number;
-  mode: "classic" | "live" | "training";
+  mode: "classic" | "live" | "training" | "quantize";
   levelIndex: number;
   right: number;
   total: number;
@@ -28,7 +28,7 @@ export function loadBoard(): RunEntry[] {
     if (!Array.isArray(parsed)) return [];
     return parsed.filter(
       (e): e is RunEntry =>
-        !!e && typeof e === "object" && typeof (e as RunEntry).score === "number" && ((e as RunEntry).mode === "classic" || (e as RunEntry).mode === "live" || (e as RunEntry).mode === "training"),
+        !!e && typeof e === "object" && typeof (e as RunEntry).score === "number" && ((e as RunEntry).mode === "classic" || (e as RunEntry).mode === "live" || (e as RunEntry).mode === "training" || (e as RunEntry).mode === "quantize"),
     );
   } catch {
     return [];

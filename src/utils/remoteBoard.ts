@@ -12,7 +12,7 @@
 export interface RemoteEntry {
   name: string;
   score: number;
-  mode: "classic" | "live" | "training";
+  mode: "classic" | "live" | "training" | "quantize";
   levelIndex: number;
   right: number;
   total: number;
@@ -82,7 +82,7 @@ const ENDPOINT = "/api/leaderboard";
 
 /** Fetch the published board for a mode. `configured:false` means the owner
  *  hasn't connected the database yet (or we're offline / in local dev). */
-export async function fetchGlobalBoard(mode: "classic" | "live" | "training", limit = 10): Promise<{ configured: boolean; entries: RemoteEntry[] }> {
+export async function fetchGlobalBoard(mode: "classic" | "live" | "training" | "quantize", limit = 10): Promise<{ configured: boolean; entries: RemoteEntry[] }> {
   try {
     const res = await fetch(`${ENDPOINT}?mode=${mode}&limit=${limit}`, { headers: { Accept: "application/json" } });
     const data = (await res.json().catch(() => null)) as { configured?: boolean; entries?: RemoteEntry[] } | null;

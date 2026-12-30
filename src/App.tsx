@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import Hud from "./components/Hud";
 import { ClearScreen, OverScreen, PauseScreen, TitleScreen } from "./components/Screens";
 import { Engine, type Action, type Snapshot } from "./game/engine";
-import { getLiveLevel, getTrainingLevel, type LiveStrategy } from "./game/liverun";
+import { getLiveLevel, getQuantizeLevel, getTrainingLevel, type LiveStrategy } from "./game/liverun";
 import { randomSeed, type LiveTopic } from "./game/livemodel";
 import { cn } from "./utils/cn";
 import { track } from "./utils/analytics";
@@ -80,9 +80,10 @@ export default function App() {
   const [touch, setTouch] = useState(() => window.matchMedia("(pointer: coarse)").matches);
   const [best, setBest] = useState(() => load("nt-best"));
   const [isBest, setIsBest] = useState(false);
-  const [unlocked, setUnlocked] = useState(() => load("nt-unlocked"));
+  const [, setUnlocked] = useState(() => load("nt-unlocked"));
   const [liveUnlocked, setLiveUnlocked] = useState(() => load("nt-live-unlocked"));
   const [trainingUnlocked, setTrainingUnlocked] = useState(() => load("nt-training-unlocked"));
+  const [quantizeUnlocked, setQuantizeUnlocked] = useState(() => load("nt-quantize-unlocked"));
   const [liveStrategy, setLiveStrategyState] = useState<LiveStrategy>(() => loadText("nt-live-strategy", "balanced") as LiveStrategy);
   const [liveTopic, setLiveTopicState] = useState<LiveTopic>(() => loadText("nt-live-topic", "story") as LiveTopic);
   const [board, setBoard] = useState<RunEntry[]>(() => loadBoard());
@@ -172,6 +173,10 @@ export default function App() {
     if (phase === "clear" && mode === "training" && levelIndex + 1 > load("nt-training-unlocked")) {
       save("nt-training-unlocked", levelIndex + 1);
       setTrainingUnlocked(levelIndex + 1);
+    }
+    if (phase === "clear" && mode === "quantize" && levelIndex + 1 > load("nt-quantize-unlocked")) {
+      save("nt-quantize-unlocked", levelIndex + 1);
+      setQuantizeUnlocked(levelIndex + 1);
     }
     if (boardRecordedFor.current !== runSeq.current) {
       boardRecordedFor.current = runSeq.current;
@@ -265,6 +270,21 @@ export default function App() {
       track("run_start", { mode: "training", levelIndex: l });
       const seed = randomSeed(Math.random, "story");
       engine.current?.startTraining(seed, carryScore, getTrainingLevel(l).passes, l, liveStrategy);
+    },
+    [liveStrategy],
+  );
+
+  /** Start a quantization stage (compression path, model-topic seeds). */
+  const startQuantize = useCallback(
+    (l: number, carryScore = 0) => {
+      setIsBest(false);
+      runSeq.current++;
+      startedAt.current = performance.now();
+      gatesSinceStart.current = 0;
+      levelStartScore.current = carryScore;
+      track("run_start", { mode: "quantize", levelIndex: l });
+      const seed = randomSeed(Math.random, "model");
+      engine.current?.startQuantize(seed, carryScore, getQuantizeLevel(l).passes, l, liveStrategy);
     },
     [liveStrategy],
   );
@@ -392,21 +412,21 @@ export default function App() {
       {title && (
         <TitleScreen
           best={best}
-          unlocked={unlocked}
           liveUnlocked={liveUnlocked}
           board={board}
           playerName={playerName}
           onPlayerName={onPlayerName}
           myRunIds={myRunIds}
           touch={touch}
-          onStart={startClassic}
           onLive={(l) => startLive(l)}
           trainingUnlocked={trainingUnlocked}
+          quantizeUnlocked={quantizeUnlocked}
           liveStrategy={liveStrategy}
           onLiveStrategy={onLiveStrategy}
           liveTopic={liveTopic}
           onLiveTopic={onLiveTopic}
           onTraining={(l) => startTraining(l)}
+          onQuantize={(l) => startQuantize(l)}
         />
       )}
       {s && (phase === "play" || phase === "replay") && <Hud s={s} touch={touch} muted={muted} onMute={toggleMute} onPause={() => engine.current?.pause()} />}
@@ -425,7 +445,13 @@ export default function App() {
           touch={touch}
           onResume={() => engine.current?.resume()}
           onRestart={() =>
-            s.mode === "live" ? startLive(levelIndex, levelStartScore.current) : s.mode === "training" ? startTraining(levelIndex, levelStartScore.current) : startClassic(levelIndex)
+            s.mode === "live"
+              ? startLive(levelIndex, levelStartScore.current)
+              : s.mode === "training"
+                ? startTraining(levelIndex, levelStartScore.current)
+                : s.mode === "quantize"
+                  ? startQuantize(levelIndex, levelStartScore.current)
+                  : startClassic(levelIndex)
           }
           onQuit={quit}
         />
@@ -433,7 +459,15 @@ export default function App() {
       {s && phase === "clear" && (
         <ClearScreen
           s={s}
-          onNext={() => (s.mode === "live" ? startLive(levelIndex + 1, score) : s.mode === "training" ? startTraining(levelIndex + 1, score) : startClassic(levelIndex + 1))}
+          onNext={() =>
+            s.mode === "live"
+              ? startLive(levelIndex + 1, score)
+              : s.mode === "training"
+                ? startTraining(levelIndex + 1, score)
+                : s.mode === "quantize"
+                  ? startQuantize(levelIndex + 1, score)
+                  : startClassic(levelIndex + 1)
+          }
           onReplay={startReplay}
           onQuit={quit}
           playerName={playerName}
@@ -449,7 +483,13 @@ export default function App() {
           best={best}
           isBest={isBest}
           onRetry={() =>
-            s.mode === "live" ? startLive(levelIndex, levelStartScore.current) : s.mode === "training" ? startTraining(levelIndex, levelStartScore.current) : startClassic(levelIndex)
+            s.mode === "live"
+              ? startLive(levelIndex, levelStartScore.current)
+              : s.mode === "training"
+                ? startTraining(levelIndex, levelStartScore.current)
+                : s.mode === "quantize"
+                  ? startQuantize(levelIndex, levelStartScore.current)
+                  : startClassic(levelIndex)
           }
           onReplay={startReplay}
           onQuit={quit}

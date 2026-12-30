@@ -8,7 +8,7 @@ import { buildChunk, buildRoad, buildSign, CHUNK, disposeChunk } from "./scenery
 import { buildTrack, LANE, laneX, makeRng, type Gate, type Obstacle, type Pickup, type Section, type Track } from "./track";
 import { appendPass, makeLiveTrack, nextCandidates, type Candidate, type LiveStrategy } from "./liverun";
 
-export type Mode = "classic" | "live" | "training";
+export type Mode = "classic" | "live" | "training" | "quantize";
 
 export type Phase = "demo" | "play" | "pause" | "clear" | "over" | "replay";
 export type Action = "left" | "right" | "jump" | "duck";
@@ -355,6 +355,21 @@ export class Engine {
     this.phase = "play";
   }
 
+  /** Start a quantization stage: compress a trained model chunk by chunk
+   *  (weights → round → clip → store small → quality check → ship). */
+  startQuantize(startingContext: string[], score: number, maxPasses = 6, levelIndex = 0, strategy: LiveStrategy = "balanced") {
+    this.sound.unlock();
+    this.mode = "quantize";
+    this.liveMaxPasses = maxPasses;
+    this.liveStrategy = strategy;
+    this.liveTopic = "model";
+    const t0 = performance.now();
+    const init = nextCandidates(startingContext, Math.random, strategy);
+    this.liveMs = Math.max(1, Math.round(performance.now() - t0));
+    this.loadLive(startingContext, score, init, maxPasses, levelIndex, undefined, undefined, "quantize");
+    this.phase = "play";
+  }
+
   /**
    * Re-watch a finished run under the hood: same track seed, the player's
    * own gate picks (and, for Live, the exact candidate sets shown), played
@@ -370,12 +385,13 @@ export class Engine {
       this.load(rec.levelIndex, 0, rec.seed, rec);
     } else {
       const training = rec.mode === "training";
-      this.mode = training ? "training" : "live";
+      const quantize = rec.mode === "quantize";
+      this.mode = training ? "training" : quantize ? "quantize" : "live";
       this.liveMaxPasses = rec.passes || 6;
       this.liveStrategy = (rec.strategy as LiveStrategy) ?? "balanced";
       this.liveTopic = rec.topic ?? "story";
       const init = rec.candidateSets[0] ?? nextCandidates(rec.startingContext, Math.random, this.liveStrategy);
-      this.loadLive(rec.startingContext, 0, init.map((c) => ({ ...c })), this.liveMaxPasses, rec.levelIndex, rec.seed, rec, training ? "training" : "inference");
+      this.loadLive(rec.startingContext, 0, init.map((c) => ({ ...c })), this.liveMaxPasses, rec.levelIndex, rec.seed, rec, training ? "training" : quantize ? "quantize" : "inference");
     }
     this.phase = "replay";
     this.lastJson = "";
@@ -426,7 +442,7 @@ export class Engine {
   /** Called from the update loop: once the next pass' candidates are ready
    *  and the player is almost at the end of the built track, extend it. */
   private maybeExtendLive() {
-    if ((this.mode !== "live" && this.mode !== "training") || (this.phase !== "play" && this.phase !== "replay")) return;
+    if ((this.mode !== "live" && this.mode !== "training" && this.mode !== "quantize") || (this.phase !== "play" && this.phase !== "replay")) return;
     if (this.dist < this.track.finish - this.track.diff.speed * 2.5) return;
     if (this.output.length >= this.liveMaxPasses) return;
     if (this.livePendingToken === null) return;
@@ -501,7 +517,7 @@ export class Engine {
     this.live.push({ s: this.track.sections[0].start, obj: road, dispose: road.userData.dispose });
   }
 
-  private loadLive(startingContext: string[], score: number, initialCandidates: Candidate[], maxPasses: number, levelIndex: number, seed?: number, rec?: RunRecording, theme: "inference" | "training" = "inference") {
+  private loadLive(startingContext: string[], score: number, initialCandidates: Candidate[], maxPasses: number, levelIndex: number, seed?: number, rec?: RunRecording, theme: "inference" | "training" | "quantize" = "inference") {
     this.clearWorld();
     this.levelIndex = levelIndex;
     this.liveCandidates = [];
@@ -512,7 +528,7 @@ export class Engine {
     if (rec) {
       this.recording = rec;
     } else {
-      this.recording = this.newRecording(theme === "training" ? "training" : "live", levelIndex, trackSeed, startingContext, maxPasses);
+      this.recording = this.newRecording(theme === "training" ? "training" : theme === "quantize" ? "quantize" : "live", levelIndex, trackSeed, startingContext, maxPasses);
       this.recording.strategy = this.liveStrategy;
       this.recording.topic = this.liveTopic;
       this.recording.candidateSets = [initialCandidates.map((c) => ({ ...c }))];
@@ -837,7 +853,7 @@ export class Engine {
     } else if (g.kind === "sample") {
       this.output.push({ text: label, expected: right, ok });
       this.append(label);
-      if (this.mode === "live" || this.mode === "training") {
+      if (this.mode === "live" || this.mode === "training" || this.mode === "quantize") {
         const added = this.output.length;
         // The raw picked token (leading space and all) is what gets appended
         // to the model context when the next pass is built — exactly once,
@@ -855,7 +871,7 @@ export class Engine {
           this.track.finish = g.s + this.track.diff.speed * 2.5;
           const lastIdx = this.track.sections.findIndex((s) => s.final);
           if (lastIdx >= 0) this.track.sections.splice(lastIdx, 1);
-          this.track.sections.push({ stage: "loop", title: this.mode === "training" ? "Next" : "Append", pass: added, start: g.s + this.track.diff.speed * 0.5, end: g.s + this.track.diff.speed * 3.2, final: true });
+          this.track.sections.push({ stage: "loop", title: this.mode === "training" ? "Update" : this.mode === "quantize" ? "Ship" : "Append", pass: added, start: g.s + this.track.diff.speed * 0.5, end: g.s + this.track.diff.speed * 3.2, final: true });
         }
         this.setFace(label);
       }
@@ -1305,17 +1321,34 @@ export class Engine {
     if (this.mode === "training") {
       switch (this.section.stage) {
         case "tokenize":
-          return gate ? "Dataset · Which piece comes next?" : "Batch · Read the example";
+          return gate ? "Token ids · Which piece comes next?" : "Batch example · tokenize it";
         case "embed":
-          return "Forward · Embed the example — ride the wave";
+          return "Embed + position · ride the wave — position is order";
         case "attend":
-          return gate?.kind === "attend" ? gate.ask : "Loss · Compare prediction with target";
+          return gate?.kind === "attend" ? gate.ask : "Attention · Q·K scores → softmax → ×V";
         case "transform":
-          return "Backward · Follow the gradient: take +, dodge −";
+          return "Feed-forward + norm · take +, dodge −";
         case "sample":
-          return gate?.kind === "sample" ? gate.ask : "Weights updated";
+          return gate?.kind === "sample" ? gate.ask : "Output head · loss vs target";
         case "loop":
-          return this.section.final ? "Epoch complete" : "Next example · weights just updated";
+          return this.section.final ? "Weights updated · step done" : "Backward + update · gradients flow, weights move";
+      }
+    }
+    if (this.mode === "quantize") {
+      const bits = this.levelIndex === 0 ? "8-bit" : "4-bit";
+      switch (this.section.stage) {
+        case "tokenize":
+          return gate ? "Trained weights · Which piece comes next?" : "Load the FP32 weights";
+        case "embed":
+          return "Rounding grid · ride the wave to the nearest step";
+        case "attend":
+          return gate?.kind === "attend" ? gate.ask : "Clip outliers into the range";
+        case "transform":
+          return `Store as ${bits} · take +, dodge overflow −`;
+        case "sample":
+          return gate?.kind === "sample" ? gate.ask : "Quality check · output vs original";
+        case "loop":
+          return this.section.final ? "Model shipped" : "Next chunk · scale locked";
       }
     }
     switch (this.section.stage) {
@@ -1340,9 +1373,9 @@ export class Engine {
     const gate = this.nextGate();
     const inSection = gate && gate.s < this.section.end;
     const close = inSection && (gate.s - this.dist) / Math.max(6, this.track.diff.speed) < 3.2;
-    const passCount = this.mode === "live" || this.mode === "training" ? this.liveMaxPasses : this.track.level.output.length;
+    const passCount = this.mode === "live" || this.mode === "training" || this.mode === "quantize" ? this.liveMaxPasses : this.track.level.output.length;
     const currentPass = this.mode === "live" ? this.output.length : Math.min(this.section.pass, this.track.level.output.length - 1);
-    const showPercent = (this.mode === "live" || this.mode === "training") && (this.output.length < 3 || this.cacheReveals > 0);
+    const showPercent = (this.mode === "live" || this.mode === "training" || this.mode === "quantize") && (this.output.length < 3 || this.cacheReveals > 0);
     if (this.cacheReveals > 0 && gate) {
       this.gateMeshes.get(gate)?.pcts.forEach((p) => (p.visible = true));
     }
@@ -1374,16 +1407,18 @@ export class Engine {
       choices: this.choices,
       bonus: this.bonus,
       liveInfo:
-        (this.mode === "live" || this.mode === "training") && !this.replaying
+        (this.mode === "live" || this.mode === "training" || this.mode === "quantize") && !this.replaying
           ? this.mode === "training"
             ? `training simulation · ${this.liveStrategy} sampling · ${this.liveMs} ms`
-            : `in-browser 4-gram model · ${this.liveStrategy} sampling · predicted in ${this.liveMs} ms`
+            : this.mode === "quantize"
+              ? `quantization simulation · ${this.liveStrategy} sampling · ${this.liveMs} ms`
+              : `in-browser 4-gram model · ${this.liveStrategy} sampling · predicted in ${this.liveMs} ms`
           : null,
-      liveMs: (this.mode === "live" || this.mode === "training") && !this.replaying ? this.liveMs : 0,
+      liveMs: (this.mode === "live" || this.mode === "training" || this.mode === "quantize") && !this.replaying ? this.liveMs : 0,
       cache: this.cacheReveals,
       recording: this.phase === "demo" ? null : this.recording,
       replayInfo: this.replaying
-        ? `REPLAY · ${this.mode === "live" ? "Live" : this.mode === "training" ? "Training" : "Classic"} level ${this.levelIndex + 1} · gate ${this.replayResolved} of ${this.track.gates.length}`
+        ? `REPLAY · ${this.mode === "live" ? "Live" : this.mode === "training" ? "Training" : this.mode === "quantize" ? "Quantize" : "Classic"} level ${this.levelIndex + 1} · gate ${this.replayResolved} of ${this.track.gates.length}`
         : null,
     };
     const json = JSON.stringify(snap);

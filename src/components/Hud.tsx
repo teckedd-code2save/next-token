@@ -3,12 +3,21 @@ import { MAX_HEALTH, type Snapshot } from "../game/engine";
 import { STAGES } from "../game/palette";
 
 const TRAINING_STAGE_LABELS: Record<(typeof STAGES)[number]["id"], string> = {
-  tokenize: "Dataset",
-  embed: "Forward",
-  attend: "Loss",
-  transform: "Backward",
-  sample: "Update",
-  loop: "Next",
+  tokenize: "Tokenize",
+  embed: "Embed",
+  attend: "Attention",
+  transform: "FFN",
+  sample: "Loss",
+  loop: "Update",
+};
+
+const QUANTIZE_STAGE_LABELS: Record<(typeof STAGES)[number]["id"], string> = {
+  tokenize: "Weights",
+  embed: "Round",
+  attend: "Clip",
+  transform: "INT",
+  sample: "Check",
+  loop: "Ship",
 };
 import { cn } from "../utils/cn";
 
@@ -150,6 +159,12 @@ export default function Hud({ s, touch, muted, onMute, onPause }: Props) {
             {touch ? HINTS[s.hint].touch : HINTS[s.hint].key}
           </div>
         )}
+        {s.mode === "training" && (
+          <div className="rounded-xl bg-white px-3 py-1 text-xs font-extrabold tracking-wide sm:text-sm">Emb → Attn → FFN → Head → Loss → ∇ → Update</div>
+        )}
+        {s.mode === "quantize" && (
+          <div className="rounded-xl bg-white px-3 py-1 text-xs font-extrabold tracking-wide sm:text-sm">FP32 → Round → Clip → INT → Check → Ship</div>
+        )}
         <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1 rounded-xl bg-white p-1.5 sm:pr-4 short:hidden">
           <ol className="flex items-center gap-0.5 text-[13px] font-bold sm:gap-1 sm:text-base">
             {STAGES.map((st) => (
@@ -158,7 +173,7 @@ export default function Hud({ s, touch, muted, onMute, onPause }: Props) {
                 aria-current={st.id === s.stage ? "step" : undefined}
                 className={cn("narrow rounded-md px-1.5 py-1 leading-none sm:px-2.5 sm:py-1.5", st.id === s.stage && "bg-ink text-white")}
               >
-                {s.mode === "training" ? TRAINING_STAGE_LABELS[st.id] : st.label}
+                {s.mode === "training" ? TRAINING_STAGE_LABELS[st.id] : s.mode === "quantize" ? QUANTIZE_STAGE_LABELS[st.id] : st.label}
               </li>
             ))}
           </ol>
@@ -167,6 +182,8 @@ export default function Hud({ s, touch, muted, onMute, onPause }: Props) {
               <>Live level {s.levelIndex + 1}, token {s.pass + 1} of {s.passes}</>
             ) : s.mode === "training" ? (
               <>Training {s.levelIndex + 1}, token {s.pass + 1} of {s.passes}</>
+            ) : s.mode === "quantize" ? (
+              <>Quantize {s.levelIndex + 1}, token {s.pass + 1} of {s.passes}</>
             ) : (
               <>Level {s.levelIndex + 1}, token {s.pass + 1} of {s.passes}</>
             )}
