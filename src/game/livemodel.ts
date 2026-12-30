@@ -383,15 +383,30 @@ export function model() {
   return m;
 }
 
+/** Live seed paths: which flavour of sentence a run starts from. */
+export type LiveTopic = "story" | "code" | "critters" | "model";
+
+const TOPIC_ANIMALS = ["fox", "heron", "rabbit", "owl", "deer", "sparrow", "turtle", "badger", "lark", "otter", "penguin", "cat", "dog"];
+
+export function topicForLine(line: string): LiveTopic {
+  const l = line.toLowerCase();
+  const first = l.trim().split(/\s+/)[0] ?? "";
+  if (/\bis empty, return\b/.test(l) || (CODE_VERBS.includes(first) && new RegExp(`\\b(${CODE_VARS.join("|")})\\b`).test(l))) return "code";
+  if (/\b(tokenizer|tokens?|cache|sampler|probabilities|attention|hidden state|keys and values)\b/.test(l)) return "model";
+  if (TOPIC_ANIMALS.some((a) => new RegExp(`\\b${a}s?\\b`).test(l))) return "critters";
+  return "story";
+}
+
 /**
- * Picks a short seed prompt (2–3 tokens) to start a live run. Drawn from the
- * whole corpus — hand-written and generated lines alike — so runs rarely
- * start the same way twice.
+ * Picks a short seed prompt (2–3 tokens) to start a live run, from the
+ * chosen topic path (drawn from hand-written and generated lines alike, so
+ * runs rarely start the same way twice).
  */
-export function randomSeed(rand: () => number): string[] {
-  const pool = [...CORPUS.split("\n").map((t) => t.trim()).filter(Boolean), ...generatedCorpus()].filter(
-    (line) => /^[A-Z]/.test(line) && tokenize(line).length >= 5,
-  );
+export function randomSeed(rand: () => number, topic: LiveTopic = "story"): string[] {
+  const all = [...CORPUS.split("\n").map((t) => t.trim()).filter(Boolean), ...generatedCorpus()];
+  const usable = all.filter((line) => tokenize(line).length >= 5 && (topic === "code" || /^[A-Z]/.test(line)));
+  let pool = usable.filter((line) => topicForLine(line) === topic);
+  if (pool.length < 5) pool = usable;
   const line = pool[Math.floor(rand() * pool.length)] ?? "The cat sat on the mat.";
   const toks = tokenize(line);
   const n = 2 + Math.floor(rand() * 2);

@@ -23,7 +23,7 @@ export interface Obstacle {
 }
 
 export interface Pickup {
-  kind: "positive" | "norm" | "skip";
+  kind: "positive" | "norm" | "skip" | "cache";
   s: number;
   lane: number;
   label: string;

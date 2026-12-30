@@ -2,8 +2,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import Hud from "./components/Hud";
 import { ClearScreen, OverScreen, PauseScreen, TitleScreen } from "./components/Screens";
 import { Engine, type Action, type Snapshot } from "./game/engine";
-import { getLiveLevel } from "./game/liverun";
-import { randomSeed } from "./game/livemodel";
+import { getLiveLevel, getTrainingLevel, type LiveStrategy } from "./game/liverun";
+import { randomSeed, type LiveTopic } from "./game/livemodel";
 import { cn } from "./utils/cn";
 import { track } from "./utils/analytics";
 import { loadBoard, recordRun, type RunEntry } from "./utils/leaderboard";
@@ -47,6 +47,20 @@ function save(key: string, value: number) {
     // Private browsing: progress lasts for this visit only.
   }
 }
+function loadText(key: string, fallback: string) {
+  try {
+    return localStorage.getItem(key) ?? fallback;
+  } catch {
+    return fallback;
+  }
+}
+function saveText(key: string, value: string) {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    // Private browsing: settings last for this visit only.
+  }
+}
 
 export default function App() {
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -68,6 +82,9 @@ export default function App() {
   const [isBest, setIsBest] = useState(false);
   const [unlocked, setUnlocked] = useState(() => load("nt-unlocked"));
   const [liveUnlocked, setLiveUnlocked] = useState(() => load("nt-live-unlocked"));
+  const [trainingUnlocked, setTrainingUnlocked] = useState(() => load("nt-training-unlocked"));
+  const [liveStrategy, setLiveStrategyState] = useState<LiveStrategy>(() => loadText("nt-live-strategy", "balanced") as LiveStrategy);
+  const [liveTopic, setLiveTopicState] = useState<LiveTopic>(() => loadText("nt-live-topic", "story") as LiveTopic);
   const [board, setBoard] = useState<RunEntry[]>(() => loadBoard());
   // Shared (global) leaderboard state: the player's display name, which of
   // their runs are published (for row highlighting), and this run's
@@ -152,6 +169,10 @@ export default function App() {
       save("nt-live-unlocked", levelIndex + 1);
       setLiveUnlocked(levelIndex + 1);
     }
+    if (phase === "clear" && mode === "training" && levelIndex + 1 > load("nt-training-unlocked")) {
+      save("nt-training-unlocked", levelIndex + 1);
+      setTrainingUnlocked(levelIndex + 1);
+    }
     if (boardRecordedFor.current !== runSeq.current) {
       boardRecordedFor.current = runSeq.current;
       setBoard(
@@ -210,16 +231,43 @@ export default function App() {
 
   /** Start a live stage. `carryScore` is the score at the start of the stage
    *  (carried over from the previous live level, or the retry baseline). */
-  const startLive = useCallback((l: number, carryScore = 0) => {
-    setIsBest(false);
-    runSeq.current++;
-    startedAt.current = performance.now();
-    gatesSinceStart.current = 0;
-    levelStartScore.current = carryScore;
-    track("run_start", { mode: "live", levelIndex: l });
-    const seed = randomSeed(Math.random);
-    engine.current?.startLive(seed, carryScore, getLiveLevel(l).passes, l);
+  const startLive = useCallback(
+    (l: number, carryScore = 0) => {
+      setIsBest(false);
+      runSeq.current++;
+      startedAt.current = performance.now();
+      gatesSinceStart.current = 0;
+      levelStartScore.current = carryScore;
+      track("run_start", { mode: "live", levelIndex: l });
+      const seed = randomSeed(Math.random, liveTopic);
+      engine.current?.startLive(seed, carryScore, getLiveLevel(l).passes, l, liveStrategy, liveTopic);
+    },
+    [liveStrategy, liveTopic],
+  );
+
+  const onLiveStrategy = useCallback((st: LiveStrategy) => {
+    saveText("nt-live-strategy", st);
+    setLiveStrategyState(st);
   }, []);
+  const onLiveTopic = useCallback((tp: LiveTopic) => {
+    saveText("nt-live-topic", tp);
+    setLiveTopicState(tp);
+  }, []);
+
+  /** Start a training stage (learning loop path). */
+  const startTraining = useCallback(
+    (l: number, carryScore = 0) => {
+      setIsBest(false);
+      runSeq.current++;
+      startedAt.current = performance.now();
+      gatesSinceStart.current = 0;
+      levelStartScore.current = carryScore;
+      track("run_start", { mode: "training", levelIndex: l });
+      const seed = randomSeed(Math.random, "story");
+      engine.current?.startTraining(seed, carryScore, getTrainingLevel(l).passes, l, liveStrategy);
+    },
+    [liveStrategy],
+  );
 
   /** Save the player's leaderboard name (kept raw in state while typing,
    *  trimmed in storage). */
@@ -353,6 +401,12 @@ export default function App() {
           touch={touch}
           onStart={startClassic}
           onLive={(l) => startLive(l)}
+          trainingUnlocked={trainingUnlocked}
+          liveStrategy={liveStrategy}
+          onLiveStrategy={onLiveStrategy}
+          liveTopic={liveTopic}
+          onLiveTopic={onLiveTopic}
+          onTraining={(l) => startTraining(l)}
         />
       )}
       {s && (phase === "play" || phase === "replay") && <Hud s={s} touch={touch} muted={muted} onMute={toggleMute} onPause={() => engine.current?.pause()} />}
@@ -370,14 +424,16 @@ export default function App() {
           s={s}
           touch={touch}
           onResume={() => engine.current?.resume()}
-          onRestart={() => (s.mode === "live" ? startLive(levelIndex, levelStartScore.current) : startClassic(levelIndex))}
+          onRestart={() =>
+            s.mode === "live" ? startLive(levelIndex, levelStartScore.current) : s.mode === "training" ? startTraining(levelIndex, levelStartScore.current) : startClassic(levelIndex)
+          }
           onQuit={quit}
         />
       )}
       {s && phase === "clear" && (
         <ClearScreen
           s={s}
-          onNext={() => (s.mode === "live" ? startLive(levelIndex + 1, score) : startClassic(levelIndex + 1))}
+          onNext={() => (s.mode === "live" ? startLive(levelIndex + 1, score) : s.mode === "training" ? startTraining(levelIndex + 1, score) : startClassic(levelIndex + 1))}
           onReplay={startReplay}
           onQuit={quit}
           playerName={playerName}
@@ -392,7 +448,9 @@ export default function App() {
           s={s}
           best={best}
           isBest={isBest}
-          onRetry={() => (s.mode === "live" ? startLive(levelIndex, levelStartScore.current) : startClassic(levelIndex))}
+          onRetry={() =>
+            s.mode === "live" ? startLive(levelIndex, levelStartScore.current) : s.mode === "training" ? startTraining(levelIndex, levelStartScore.current) : startClassic(levelIndex)
+          }
           onReplay={startReplay}
           onQuit={quit}
           playerName={playerName}

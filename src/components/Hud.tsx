@@ -1,6 +1,15 @@
 import type { ReactNode } from "react";
 import { MAX_HEALTH, type Snapshot } from "../game/engine";
 import { STAGES } from "../game/palette";
+
+const TRAINING_STAGE_LABELS: Record<(typeof STAGES)[number]["id"], string> = {
+  tokenize: "Dataset",
+  embed: "Forward",
+  attend: "Loss",
+  transform: "Backward",
+  sample: "Update",
+  loop: "Next",
+};
 import { cn } from "../utils/cn";
 
 /** The growing input: prompt pieces first, then everything the model has produced. */
@@ -98,6 +107,7 @@ export default function Hud({ s, touch, muted, onMute, onPause }: Props) {
           <ContextLine s={s} className="text-sm leading-relaxed sm:text-base short:text-xs!" />
           <div className="mt-1 text-xl leading-tight font-extrabold text-balance sm:text-2xl short:mt-0 short:text-base!">{s.ask}</div>
           {s.liveInfo && <div className="mt-0.5 text-xs font-semibold text-ink/55">{s.liveInfo}</div>}
+          {s.cache > 0 && <div className="mt-0.5 text-xs font-extrabold text-ink/70">KV cache ×{s.cache}</div>}
           {s.replayInfo && <div className="mt-0.5 text-xs font-extrabold tracking-wide text-ink/70">{s.replayInfo}</div>}
           {s.dims && (
             <div className="mx-auto mt-2 flex max-w-72 gap-0.5 short:mt-1" role="img" aria-label={`${s.dims.got} of ${s.dims.total} vector values collected`}>
@@ -148,13 +158,15 @@ export default function Hud({ s, touch, muted, onMute, onPause }: Props) {
                 aria-current={st.id === s.stage ? "step" : undefined}
                 className={cn("narrow rounded-md px-1.5 py-1 leading-none sm:px-2.5 sm:py-1.5", st.id === s.stage && "bg-ink text-white")}
               >
-                {st.label}
+                {s.mode === "training" ? TRAINING_STAGE_LABELS[st.id] : st.label}
               </li>
             ))}
           </ol>
           <div className="text-[13px] font-bold sm:text-base">
             {s.mode === "live" ? (
               <>Live level {s.levelIndex + 1}, token {s.pass + 1} of {s.passes}</>
+            ) : s.mode === "training" ? (
+              <>Training {s.levelIndex + 1}, token {s.pass + 1} of {s.passes}</>
             ) : (
               <>Level {s.levelIndex + 1}, token {s.pass + 1} of {s.passes}</>
             )}

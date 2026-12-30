@@ -36,6 +36,8 @@ export interface PassCtx {
   /** Shortens each decode pass on long stages so more tokens stay playable. */
   embedScale: number;
   appendScale: number;
+  /** Inference (live) vs training loop theming for titles/asks. */
+  theme: "inference" | "training";
 }
 
 function pick<T>(arr: T[], rng: () => number) {
@@ -110,7 +112,7 @@ function recentKey(ctx: PassCtx): { key: string; others: [string, string] } {
   return { key, others: [others[0], others[1]] };
 }
 
-function addSampleGate(track: Track, ctx: PassCtx, secStart: number, pass: number, preds: Candidate[]): { s: number; correct: number } {
+function addSampleGate(track: Track, ctx: PassCtx, secStart: number, pass: number, preds: Candidate[], ask = "Pick the most likely token"): { s: number; correct: number } {
   const { v, diff, rng } = ctx;
   const at = secStart + v * (diff.read * 0.8);
   if (rng() < diff.clutter * 0.5) row(ctx, track, secStart + v * diff.read * 0.3, "sample", true);
@@ -127,7 +129,7 @@ function addSampleGate(track: Track, ctx: PassCtx, secStart: number, pass: numbe
     options.push({ label: show(preds[src].token), weight: preds[src].p, token: preds[src].token });
     if (src === 0) correct = l;
   }
-  track.gates.push({ kind: "sample", s: at, options, correct, ask: "Pick the most likely token", index: pass, picked: null });
+  track.gates.push({ kind: "sample", s: at, options, correct, ask, index: pass, picked: null });
   track.solutions.push({ s: at, lane: correct });
   ctx.lastLane = correct;
   ctx.lastWasMove = false;
@@ -220,33 +222,68 @@ export function getLiveLevel(index: number): LiveLevel {
  *
  * Synchronous and entirely in-browser: no network wait, ever.
  */
-export function nextCandidates(tokens: string[], rand: () => number = Math.random): Candidate[] {
-  const ranked = model().predict(lmTokenize(tokens.join("")), 8);
+export type LiveStrategy = "greedy" | "balanced" | "wild";
+
+/** Training stages: same runner, different loop — dataset in, loss down. */
+export const TRAINING_LEVELS: LiveLevel[] = [
+  {
+    name: "First epoch", passes: 6,
+    diff: { speed: 15, gate: 2.3, read: 3.6, row: 1.25, rows: 5, clutter: 0, topP: 0.74, temperature: 0, hint: 1, trickyTokens: 0, movers: 0 },
+    lesson: "",
+  },
+  {
+    name: "Lower loss", passes: 8,
+    diff: { speed: 18, gate: 2.1, read: 3.4, row: 1.15, rows: 6, clutter: 0.25, topP: 0.68, temperature: 0.1, hint: 0.5, trickyTokens: 0.25, movers: 0.05 },
+    lesson: "",
+  },
+  {
+    name: "Generalise", passes: 10,
+    diff: { speed: 21, gate: 2.0, read: 3.2, row: 1.1, rows: 7, clutter: 0.4, topP: 0.62, temperature: 0.2, hint: 0.25, trickyTokens: 0.35, movers: 0.1 },
+    lesson: "",
+  },
+];
+
+export function getTrainingLevel(index: number): LiveLevel {
+  if (index < TRAINING_LEVELS.length) return TRAINING_LEVELS[index];
+  const last = TRAINING_LEVELS[TRAINING_LEVELS.length - 1];
+  return { ...last, diff: { ...last.diff, speed: Math.min(33, last.diff.speed + (index - 2) * 0.7) } };
+}
+
+export function nextCandidates(tokens: string[], rand: () => number = Math.random, strategy: LiveStrategy = "balanced"): Candidate[] {
+  const ranked = model().predict(lmTokenize(tokens.join("")), 20);
   if (ranked.length <= 3) return ranked;
+  if (strategy === "greedy") {
+    const shown = ranked.slice(0, 3);
+    const sum = shown.reduce((s, c) => s + c.p, 0) || 1;
+    return shown.map((c) => ({ token: c.token, p: c.p / sum }));
+  }
+  // Balanced: top token plus two sampled from ranks 2-6, as before.
+  // Wild: wider pool (ranks 2-12) with flattened probabilities (temperature).
+  const pool = [...ranked.slice(1, strategy === "wild" ? 12 : 6)];
+  const weightOf = (p: number) => (strategy === "wild" ? Math.sqrt(Math.max(p, 0)) : p);
   const shown: Candidate[] = [ranked[0]];
-  const pool = [...ranked.slice(1, 6)];
   while (shown.length < 3 && pool.length) {
-    const total = pool.reduce((s, c) => s + c.p, 0) || 1;
+    const total = pool.reduce((s, c) => s + weightOf(c.p), 0) || 1;
     let r = rand() * total;
     let idx = 0;
-    while (idx < pool.length - 1 && r > pool[idx].p) {
-      r -= pool[idx].p;
+    while (idx < pool.length - 1 && r > weightOf(pool[idx].p)) {
+      r -= weightOf(pool[idx].p);
       idx++;
     }
     shown.push(pool.splice(idx, 1)[0]);
   }
   shown.sort((x, y) => y.p - x.p);
-  const sum = shown.reduce((s, c) => s + c.p, 0) || 1;
-  return shown.map((c) => ({ token: c.token, p: c.p / sum }));
+  const sum = shown.reduce((s, c) => s + weightOf(c.p), 0) || 1;
+  return shown.map((c) => ({ token: c.token, p: weightOf(c.p) / sum }));
 }
 
 /** First-pass candidates for a seed prompt; same in-browser prediction. */
-export function initialPredict(tokens: string[]): Candidate[] {
-  return nextCandidates(tokens);
+export function initialPredict(tokens: string[], strategy: LiveStrategy = "balanced"): Candidate[] {
+  return nextCandidates(tokens, Math.random, strategy);
 }
 
-export function makeLiveTrack(seed: number, startingContext: string[], initialCandidates: Candidate[], maxPasses: number, levelIndex = 0): Track & { _ctx: PassCtx; _maxPasses: number } {
-  const baseDiff: Difficulty = getLiveLevel(levelIndex).diff;
+export function makeLiveTrack(seed: number, startingContext: string[], initialCandidates: Candidate[], maxPasses: number, levelIndex = 0, theme: "inference" | "training" = "inference"): Track & { _ctx: PassCtx; _maxPasses: number } {
+  const baseDiff: Difficulty = theme === "training" ? getTrainingLevel(levelIndex).diff : getLiveLevel(levelIndex).diff;
   // Longer stages write more tokens; compress each pass a little so a
   // 16-token stage is a few minutes, not ten. Reading time (diff.read) is
   // only trimmed gently — gates still need time to be read.
@@ -260,7 +297,7 @@ export function makeLiveTrack(seed: number, startingContext: string[], initialCa
   const rng = makeRng(seed);
   const track: Track = {
     level: {
-      name: `Live level ${levelIndex + 1}: ${getLiveLevel(levelIndex).name}`,
+      name: theme === "training" ? `Training ${levelIndex + 1}: ${getTrainingLevel(levelIndex).name}` : `Live level ${levelIndex + 1}: ${getLiveLevel(levelIndex).name}`,
       tokens: startingContext,
       attention: [],
       output: [],
@@ -275,7 +312,7 @@ export function makeLiveTrack(seed: number, startingContext: string[], initialCa
     solutions: [],
     finish: 0,
   };
-  const ctx: PassCtx = { v, rng, diff: liveDiff, lastLane: 1, lastWasMove: false, contextPieces: [...startingContext], embedScale: passScale, appendScale: passScale };
+  const ctx: PassCtx = { v, rng, diff: liveDiff, lastLane: 1, lastWasMove: false, contextPieces: [...startingContext], embedScale: passScale, appendScale: passScale, theme };
 
   let s = v * 0.4;
   // Prefill tokenize for the starting prompt.
@@ -295,14 +332,20 @@ export function makeLiveTrack(seed: number, startingContext: string[], initialCa
       at += v * liveDiff.gate;
     }
     const end = at - v * liveDiff.gate + v * 0.8;
-    pushSection(track, { stage: "tokenize", title: "Tokenize", pass: 0, start, end });
+    pushSection(track, { stage: "tokenize", title: theme === "training" ? "Dataset" : "Tokenize", pass: 0, start, end });
     s = end;
   }
 
   buildDecodePass(track, ctx, s, startingContext.length, initialCandidates);
   track.finish = track.sections[track.sections.length - 1].end + v * 2;
-  pushSection(track, { stage: "loop", title: "Append", pass: ctx.contextPieces.length, start: track.finish - v, end: track.finish + 3000, final: true });
+  pushSection(track, { stage: "loop", title: theme === "training" ? "Next" : "Append", pass: ctx.contextPieces.length, start: track.finish - v, end: track.finish + 3000, final: true });
   return Object.assign(track, { _ctx: ctx, _maxPasses: maxPasses });
+}
+
+/** Training-path track: the same runner loop, themed as data → forward →
+ *  loss → backward → update instead of inference. */
+export function makeTrainingTrack(seed: number, startingContext: string[], initialCandidates: Candidate[], maxPasses: number, levelIndex = 0): Track & { _ctx: PassCtx; _maxPasses: number } {
+  return makeLiveTrack(seed, startingContext, initialCandidates, maxPasses, levelIndex, "training");
 }
 
 /**
@@ -317,7 +360,7 @@ export function appendPass(track: Track, chosenToken: string, nextCandidates: Ca
   const startAt = track.sections[track.sections.length - 1].end;
   buildDecodePass(track, ctx, startAt, ctx.contextPieces.length, nextCandidates);
   track.finish = track.sections[track.sections.length - 1].end + ctx.v * 2;
-  pushSection(track, { stage: "loop", title: "Append", pass: ctx.contextPieces.length, start: track.finish - ctx.v, end: track.finish + 3000, final: true });
+  pushSection(track, { stage: "loop", title: ctx.theme === "training" ? "Next" : "Append", pass: ctx.contextPieces.length, start: track.finish - ctx.v, end: track.finish + 3000, final: true });
 }
 
 function decoysFor(target: string, ctx: PassCtx): string[] {
@@ -346,13 +389,13 @@ function buildDecodePass(track: Track, ctx: PassCtx, start: number, pass: number
   };
   const orb = (at: number, x: number, y = 1) => track.orbs.push({ s: at, x, y, taken: false });
 
-  addSec("loop", "Append", (secStart) => {
+  addSec("loop", ctx.theme === "training" ? "Next" : "Append", (secStart) => {
     const len = v * 1.8 * ctx.appendScale;
     for (let at = secStart + 5; at < secStart + len - 5; at += 3) orb(at, laneX(ctx.lastLane));
     return secStart + len;
   });
 
-  addSec("embed", "Embed", (secStart) => {
+  addSec("embed", ctx.theme === "training" ? "Forward" : "Embed", (secStart) => {
     const before = track.orbs.length;
     const len = v * 3.2 * ctx.embedScale;
     const wave = Math.max(34, v * 2.5);
@@ -368,6 +411,7 @@ function buildDecodePass(track: Track, ctx: PassCtx, start: number, pass: number
       ctx.lastLane = near;
       if (near !== 1 && k++ % 2 === 0) track.obstacles.push({ kind: "wall", s: at, lane: 2 - near, label: labelFor("embed", rng), done: false });
     }
+    if (rng() < 0.55) track.pickups.push({ kind: "cache", s: secStart + len - v * 0.45, lane: ctx.lastLane, label: "KV", done: false });
     ctx.lastWasMove = false;
     track.sections[track.sections.length - 1].dims = track.orbs.length - before;
     return secStart + len;
@@ -375,7 +419,7 @@ function buildDecodePass(track: Track, ctx: PassCtx, start: number, pass: number
 
   {
     const q = recentKey(ctx);
-    addSec("attend", "Attend", (secStart) => {
+    addSec("attend", ctx.theme === "training" ? "Loss" : "Attend", (secStart) => {
       const at = secStart + v * diff.read;
       row(ctx, track, secStart + v * diff.read * 0.36, "attend", true);
       const correct = Math.floor(rng() * 3);
@@ -386,7 +430,7 @@ function buildDecodePass(track: Track, ctx: PassCtx, start: number, pass: number
         const src = l === correct ? 0 : l < correct ? 1 : 2;
         options.push({ label: all[src], weight: weights[src] });
       }
-      track.gates.push({ kind: "attend", s: at, options, correct, ask: "What was the last token?", index: 0, picked: null });
+      track.gates.push({ kind: "attend", s: at, options, correct, ask: ctx.theme === "training" ? "Which token was the target?" : "What was the last token?", index: 0, picked: null });
       track.solutions.push({ s: at, lane: correct });
       ctx.lastLane = correct;
       ctx.lastWasMove = false;
@@ -394,7 +438,7 @@ function buildDecodePass(track: Track, ctx: PassCtx, start: number, pass: number
     });
   }
 
-  addSec("transform", "Transform", (secStart) => {
+  addSec("transform", ctx.theme === "training" ? "Backward" : "Transform", (secStart) => {
     const gap = v * diff.row;
     let at = secStart + v * 0.8;
     const rows = diff.rows;
@@ -418,8 +462,8 @@ function buildDecodePass(track: Track, ctx: PassCtx, start: number, pass: number
     return at;
   });
 
-  addSec("sample", "Sample", (secStart) => {
-    addSampleGate(track, ctx, secStart, pass, preds);
+  addSec("sample", ctx.theme === "training" ? "Update" : "Sample", (secStart) => {
+    addSampleGate(track, ctx, secStart, pass, preds, ctx.theme === "training" ? "Update: pick the learned prediction" : "Pick the most likely token");
     return secStart + v * 0.5;
   });
 }

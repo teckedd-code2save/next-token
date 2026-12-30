@@ -6,9 +6,9 @@ import { bend, curved, faceMaterial, solid, textMaterial } from "./materials";
 import { INK, PAPER, STAGE_COLOR } from "./palette";
 import { buildChunk, buildRoad, buildSign, CHUNK, disposeChunk } from "./scenery";
 import { buildTrack, LANE, laneX, makeRng, type Gate, type Obstacle, type Pickup, type Section, type Track } from "./track";
-import { appendPass, makeLiveTrack, nextCandidates, type Candidate } from "./liverun";
+import { appendPass, makeLiveTrack, nextCandidates, type Candidate, type LiveStrategy } from "./liverun";
 
-export type Mode = "classic" | "live";
+export type Mode = "classic" | "live" | "training";
 
 export type Phase = "demo" | "play" | "pause" | "clear" | "over" | "replay";
 export type Action = "left" | "right" | "jump" | "duck";
@@ -51,6 +51,10 @@ export interface RunRecording {
   picks: { gate: number; lane: number }[];
   gates: GateLogEntry[];
   candidateSets: Candidate[][];
+  /** Live/Training sampling strategy used for candidate sets. */
+  strategy?: string;
+  /** Live topic path the seed came from. */
+  topic?: string;
 }
 
 export interface Snapshot {
@@ -78,6 +82,8 @@ export interface Snapshot {
   /** Live mode only: how the current candidates were produced. */
   liveInfo: string | null;
   liveMs: number;
+  /** Stored KV-cache reveals waiting for the next gate (Live/Training). */
+  cache: number;
   /** The run so far, for replay. Null in the title-screen demo. */
   recording: RunRecording | null;
   /** Replay mode only: a caption line for the HUD. */
@@ -319,16 +325,33 @@ export class Engine {
   }
 
   /** Start a live stage with the given seed prompt tokens. */
-  startLive(startingContext: string[], score: number, maxPasses = 4, levelIndex = 0) {
+  startLive(startingContext: string[], score: number, maxPasses = 4, levelIndex = 0, strategy: LiveStrategy = "balanced", topic = "story") {
     this.sound.unlock();
     this.mode = "live";
     this.liveMaxPasses = maxPasses;
+    this.liveStrategy = strategy;
+    this.liveTopic = topic;
     // Every pass is predicted by the in-browser model, synchronously, so
     // there is no startup delay and no network wait at any point.
     const t0 = performance.now();
-    const init = nextCandidates(startingContext);
+    const init = nextCandidates(startingContext, Math.random, strategy);
     this.liveMs = Math.max(1, Math.round(performance.now() - t0));
     this.loadLive(startingContext, score, init, maxPasses, levelIndex);
+    this.phase = "play";
+  }
+
+  /** Start a training stage: the same runner loop, themed as learning a
+   *  sentence over an epoch (dataset → forward → loss → backward → update). */
+  startTraining(startingContext: string[], score: number, maxPasses = 6, levelIndex = 0, strategy: LiveStrategy = "balanced") {
+    this.sound.unlock();
+    this.mode = "training";
+    this.liveMaxPasses = maxPasses;
+    this.liveStrategy = strategy;
+    this.liveTopic = "story";
+    const t0 = performance.now();
+    const init = nextCandidates(startingContext, Math.random, strategy);
+    this.liveMs = Math.max(1, Math.round(performance.now() - t0));
+    this.loadLive(startingContext, score, init, maxPasses, levelIndex, undefined, undefined, "training");
     this.phase = "play";
   }
 
@@ -346,10 +369,13 @@ export class Engine {
       this.mode = "classic";
       this.load(rec.levelIndex, 0, rec.seed, rec);
     } else {
-      this.mode = "live";
+      const training = rec.mode === "training";
+      this.mode = training ? "training" : "live";
       this.liveMaxPasses = rec.passes || 6;
-      const init = rec.candidateSets[0] ?? nextCandidates(rec.startingContext);
-      this.loadLive(rec.startingContext, 0, init.map((c) => ({ ...c })), this.liveMaxPasses, rec.levelIndex, rec.seed, rec);
+      this.liveStrategy = (rec.strategy as LiveStrategy) ?? "balanced";
+      this.liveTopic = rec.topic ?? "story";
+      const init = rec.candidateSets[0] ?? nextCandidates(rec.startingContext, Math.random, this.liveStrategy);
+      this.loadLive(rec.startingContext, 0, init.map((c) => ({ ...c })), this.liveMaxPasses, rec.levelIndex, rec.seed, rec, training ? "training" : "inference");
     }
     this.phase = "replay";
     this.lastJson = "";
@@ -360,6 +386,10 @@ export class Engine {
   private livePendingToken: string | null = null;
   /** Wall time of the most recent in-browser prediction, shown in the HUD. */
   private liveMs = 1;
+  private liveStrategy: LiveStrategy = "balanced";
+  private liveTopic = "story";
+  /** KV-cache reveals banked from pickups, spent on the next gate. */
+  private cacheReveals = 0;
 
   // ----- Replay recording -----
   private recording: RunRecording | null = null;
@@ -386,7 +416,7 @@ export class Engine {
     }
     const ctx = (this.track as Track & { _ctx: { contextPieces: string[] } })._ctx;
     const t0 = performance.now();
-    this.liveCandidates = nextCandidates([...ctx.contextPieces, rawToken]);
+    this.liveCandidates = nextCandidates([...ctx.contextPieces, rawToken], Math.random, this.liveStrategy);
     this.liveMs = Math.max(1, Math.round(performance.now() - t0));
     if (!this.replaying && this.recording) {
       this.recording.candidateSets[upcoming] = this.liveCandidates.map((c) => ({ ...c }));
@@ -396,7 +426,7 @@ export class Engine {
   /** Called from the update loop: once the next pass' candidates are ready
    *  and the player is almost at the end of the built track, extend it. */
   private maybeExtendLive() {
-    if (this.mode !== "live" || (this.phase !== "play" && this.phase !== "replay")) return;
+    if ((this.mode !== "live" && this.mode !== "training") || (this.phase !== "play" && this.phase !== "replay")) return;
     if (this.dist < this.track.finish - this.track.diff.speed * 2.5) return;
     if (this.output.length >= this.liveMaxPasses) return;
     if (this.livePendingToken === null) return;
@@ -471,7 +501,7 @@ export class Engine {
     this.live.push({ s: this.track.sections[0].start, obj: road, dispose: road.userData.dispose });
   }
 
-  private loadLive(startingContext: string[], score: number, initialCandidates: Candidate[], maxPasses: number, levelIndex: number, seed?: number, rec?: RunRecording) {
+  private loadLive(startingContext: string[], score: number, initialCandidates: Candidate[], maxPasses: number, levelIndex: number, seed?: number, rec?: RunRecording, theme: "inference" | "training" = "inference") {
     this.clearWorld();
     this.levelIndex = levelIndex;
     this.liveCandidates = [];
@@ -482,10 +512,12 @@ export class Engine {
     if (rec) {
       this.recording = rec;
     } else {
-      this.recording = this.newRecording("live", levelIndex, trackSeed, startingContext, maxPasses);
+      this.recording = this.newRecording(theme === "training" ? "training" : "live", levelIndex, trackSeed, startingContext, maxPasses);
+      this.recording.strategy = this.liveStrategy;
+      this.recording.topic = this.liveTopic;
       this.recording.candidateSets = [initialCandidates.map((c) => ({ ...c }))];
     }
-    const live = makeLiveTrack(trackSeed, startingContext, initialCandidates, maxPasses, levelIndex);
+    const live = makeLiveTrack(trackSeed, startingContext, initialCandidates, maxPasses, levelIndex, theme);
     this.track = live;
     this.prepareTrack(levelIndex, score);
     this.setFace(startingContext[startingContext.length - 1] ?? "text");
@@ -517,6 +549,7 @@ export class Engine {
     this.toast = null;
     this.hint = null;
     this.hintRow = -1;
+    this.cacheReveals = 0;
     this.hintsShown.clear();
     this.lane = 1;
     this.x = this.y = this.vy = this.duck = this.jumpBuffer = this.invulnerable = this.shake = this.squash = 0;
@@ -721,7 +754,11 @@ export class Engine {
       }
       this.remove(this.pickupMeshes.get(o));
       this.burst(laneX(o.lane), 1.2, o.s, 14, PAPER, 0.26);
-      if (o.kind === "norm") {
+      if (o.kind === "cache") {
+        this.cacheReveals++;
+        this.addScore(25);
+        this.say("KV cache stored — next gate revealed", false);
+      } else if (o.kind === "norm") {
         if (this.health < MAX_HEALTH) {
           this.health++;
           this.say("Layer norm: coherence restored", false);
@@ -767,6 +804,7 @@ export class Engine {
     const right = this.gateLabels(g)[g.correct];
     this.choices.total++;
     if (ok) this.choices.right++;
+    if (this.cacheReveals > 0) this.cacheReveals--;
     if (this.replaying) {
       this.replayResolved++;
     } else if (this.recording) {
@@ -799,7 +837,7 @@ export class Engine {
     } else if (g.kind === "sample") {
       this.output.push({ text: label, expected: right, ok });
       this.append(label);
-      if (this.mode === "live") {
+      if (this.mode === "live" || this.mode === "training") {
         const added = this.output.length;
         // The raw picked token (leading space and all) is what gets appended
         // to the model context when the next pass is built — exactly once,
@@ -817,7 +855,7 @@ export class Engine {
           this.track.finish = g.s + this.track.diff.speed * 2.5;
           const lastIdx = this.track.sections.findIndex((s) => s.final);
           if (lastIdx >= 0) this.track.sections.splice(lastIdx, 1);
-          this.track.sections.push({ stage: "loop", title: "Append", pass: added, start: g.s + this.track.diff.speed * 0.5, end: g.s + this.track.diff.speed * 3.2, final: true });
+          this.track.sections.push({ stage: "loop", title: this.mode === "training" ? "Next" : "Append", pass: added, start: g.s + this.track.diff.speed * 0.5, end: g.s + this.track.diff.speed * 3.2, final: true });
         }
         this.setFace(label);
       }
@@ -830,13 +868,18 @@ export class Engine {
       this.fx(() => this.sound.correct());
       if (this.replaying) this.say(`Under the hood: pick “${label}” was the top token`, false);
     } else {
+      const surpriseP = g.kind === "sample" ? (g.options[lane]?.weight ?? 0) : 0;
+      const surprise = (this.mode === "live" || this.mode === "training") && g.kind === "sample" && surpriseP >= 0.15 && !this.replaying;
+      if (surprise) this.addScore(150);
       this.say(
         this.replaying
           ? g.kind === "sample"
             ? `Under the hood: you picked “${label}” — top was “${right}”`
             : `Under the hood: you picked “${label}” — answer was “${right}”`
           : g.kind === "sample"
-            ? `Unlikely token. “${right}” was the best pick`
+            ? surprise
+              ? `Plausible invention (+150). “${right}” was top`
+              : `Unlikely token. “${right}” was the best pick`
             : `The answer was “${right}”`,
         true,
       );
@@ -1259,6 +1302,22 @@ export class Engine {
     // from the KV cache. The game replays the stages either way — the labels
     // say which real phase each stretch stands for.
     const decode = this.output.length > 0;
+    if (this.mode === "training") {
+      switch (this.section.stage) {
+        case "tokenize":
+          return gate ? "Dataset · Which piece comes next?" : "Batch · Read the example";
+        case "embed":
+          return "Forward · Embed the example — ride the wave";
+        case "attend":
+          return gate?.kind === "attend" ? gate.ask : "Loss · Compare prediction with target";
+        case "transform":
+          return "Backward · Follow the gradient: take +, dodge −";
+        case "sample":
+          return gate?.kind === "sample" ? gate.ask : "Weights updated";
+        case "loop":
+          return this.section.final ? "Epoch complete" : "Next example · weights just updated";
+      }
+    }
     switch (this.section.stage) {
       case "tokenize":
         return gate ? "Which piece comes next?" : "Prefill · Tokenize the prompt";
@@ -1281,9 +1340,12 @@ export class Engine {
     const gate = this.nextGate();
     const inSection = gate && gate.s < this.section.end;
     const close = inSection && (gate.s - this.dist) / Math.max(6, this.track.diff.speed) < 3.2;
-    const passCount = this.mode === "live" ? this.liveMaxPasses : this.track.level.output.length;
+    const passCount = this.mode === "live" || this.mode === "training" ? this.liveMaxPasses : this.track.level.output.length;
     const currentPass = this.mode === "live" ? this.output.length : Math.min(this.section.pass, this.track.level.output.length - 1);
-    const showPercent = this.mode === "live" && this.output.length < 3;
+    const showPercent = (this.mode === "live" || this.mode === "training") && (this.output.length < 3 || this.cacheReveals > 0);
+    if (this.cacheReveals > 0 && gate) {
+      this.gateMeshes.get(gate)?.pcts.forEach((p) => (p.visible = true));
+    }
     const snap: Snapshot = {
       phase: this.phase,
       mode: this.mode,
@@ -1311,11 +1373,17 @@ export class Engine {
       hint: this.hint,
       choices: this.choices,
       bonus: this.bonus,
-      liveInfo: this.mode === "live" && !this.replaying ? `in-browser 4-gram model · predicted in ${this.liveMs} ms` : null,
-      liveMs: this.mode === "live" && !this.replaying ? this.liveMs : 0,
+      liveInfo:
+        (this.mode === "live" || this.mode === "training") && !this.replaying
+          ? this.mode === "training"
+            ? `training simulation · ${this.liveStrategy} sampling · ${this.liveMs} ms`
+            : `in-browser 4-gram model · ${this.liveStrategy} sampling · predicted in ${this.liveMs} ms`
+          : null,
+      liveMs: (this.mode === "live" || this.mode === "training") && !this.replaying ? this.liveMs : 0,
+      cache: this.cacheReveals,
       recording: this.phase === "demo" ? null : this.recording,
       replayInfo: this.replaying
-        ? `REPLAY · ${this.mode === "live" ? "Live" : "Classic"} level ${this.levelIndex + 1} · gate ${this.replayResolved} of ${this.track.gates.length}`
+        ? `REPLAY · ${this.mode === "live" ? "Live" : this.mode === "training" ? "Training" : "Classic"} level ${this.levelIndex + 1} · gate ${this.replayResolved} of ${this.track.gates.length}`
         : null,
     };
     const json = JSON.stringify(snap);

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { GateLogEntry, Snapshot } from "../game/engine";
-import { getLiveLevel, LIVE_LEVELS } from "../game/liverun";
+import { getLiveLevel, getTrainingLevel, LIVE_LEVELS, TRAINING_LEVELS, type LiveStrategy } from "../game/liverun";
+import type { LiveTopic } from "../game/livemodel";
 import { getLevel, LEVELS } from "../game/levels";
 import { cn } from "../utils/cn";
 import type { RunEntry } from "../utils/leaderboard";
@@ -95,6 +96,12 @@ export function TitleScreen({
   touch,
   onStart,
   onLive,
+  trainingUnlocked,
+  liveStrategy,
+  onLiveStrategy,
+  liveTopic,
+  onLiveTopic,
+  onTraining,
 }: {
   best: number;
   unlocked: number;
@@ -106,10 +113,17 @@ export function TitleScreen({
   touch: boolean;
   onStart: (level: number) => void;
   onLive: (level: number) => void;
+  trainingUnlocked: number;
+  liveStrategy: LiveStrategy;
+  onLiveStrategy: (strategy: LiveStrategy) => void;
+  liveTopic: LiveTopic;
+  onLiveTopic: (topic: LiveTopic) => void;
+  onTraining: (level: number) => void;
 }) {
   const next = Math.min(unlocked, LEVELS.length - 1);
   const nextLive = Math.min(liveUnlocked, LIVE_LEVELS.length - 1);
-  const [mode, setMode] = useState<"classic" | "live">("classic");
+  const nextTraining = Math.min(trainingUnlocked, TRAINING_LEVELS.length - 1);
+  const [mode, setMode] = useState<"classic" | "live" | "training">("classic");
   return (
     <main className="absolute inset-x-0 bottom-0 top-[34%] overflow-y-auto bg-white landscape:inset-y-0 landscape:right-auto landscape:w-[min(27rem,48vw)]">
       <div className="flex min-h-full flex-col gap-5 p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:gap-6 sm:p-8">
@@ -138,6 +152,13 @@ export function TitleScreen({
             icon={<span aria-hidden>✨</span>}
             title="Live"
             sub="Real autoregressive predictions — you steer what gets written."
+          />
+          <ModePill
+            active={mode === "training"}
+            onClick={() => setMode("training")}
+            icon={<span aria-hidden>🎓</span>}
+            title="Training"
+            sub="Play the learning loop: data in, loss down, weights updated."
           />
         </div>
 
@@ -182,7 +203,7 @@ export function TitleScreen({
               </ol>
             </nav>
           </>
-        ) : (
+        ) : mode === "live" ? (
           <>
             <div className="flex flex-wrap items-center gap-x-5 gap-y-3">
               <Primary onClick={() => onLive(nextLive)}>{`Level ${nextLive + 1}`}</Primary>
@@ -199,6 +220,34 @@ export function TitleScreen({
               and more crowded than the last.
             </p>
             <Controls touch={touch} />
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-sm font-extrabold tracking-wide">Sampling</span>
+              {(["greedy", "balanced", "wild"] as LiveStrategy[]).map((st) => (
+                <button
+                  key={st}
+                  type="button"
+                  aria-pressed={liveStrategy === st}
+                  onClick={() => onLiveStrategy(st)}
+                  className={cn("min-h-11 rounded-xl border-2 px-3 text-base font-extrabold capitalize", liveStrategy === st ? "border-ink bg-sun" : "border-ink/25 hover:border-ink/60")}
+                >
+                  {st}
+                </button>
+              ))}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-sm font-extrabold tracking-wide">Path</span>
+              {(["story", "code", "critters", "model"] as LiveTopic[]).map((tp) => (
+                <button
+                  key={tp}
+                  type="button"
+                  aria-pressed={liveTopic === tp}
+                  onClick={() => onLiveTopic(tp)}
+                  className={cn("min-h-11 rounded-xl border-2 px-3 text-base font-extrabold capitalize", liveTopic === tp ? "border-ink bg-sun" : "border-ink/25 hover:border-ink/60")}
+                >
+                  {tp}
+                </button>
+              ))}
+            </div>
             <div className="rounded-xl bg-sun/60 p-4 text-sm leading-snug font-semibold">
               Clear a level by writing its whole sentence. You lose coherence when you pick an improbable token or hit a black block. Your score carries into the
               next level.
@@ -217,6 +266,51 @@ export function TitleScreen({
                         type="button"
                         disabled={!open}
                         onClick={() => onLive(i)}
+                        className={cn(
+                          "flex min-h-11 w-full items-center gap-3 px-1 text-left text-base font-bold",
+                          open ? "hover:bg-sun" : "cursor-not-allowed text-ink/60",
+                        )}
+                      >
+                        <span className="w-4">{i + 1}</span>
+                        <span className="flex-1">{l.name}</span>
+                        <span className="text-sm font-semibold">{l.passes} tokens</span>
+                        {!open && <span className="text-sm font-semibold">Locked</span>}
+                      </button>
+                    </li>
+                  );
+                })}
+              </ol>
+            </nav>
+          </>
+        ) : (
+          <>
+            <div className="flex flex-wrap items-center gap-x-5 gap-y-3">
+              <Primary onClick={() => onTraining(nextTraining)}>{`Level ${nextTraining + 1}`}</Primary>
+              {best > 0 && (
+                <div className="leading-tight">
+                  <div className="text-sm font-semibold">Best score</div>
+                  <div className="text-2xl font-extrabold">{best.toLocaleString("en-US")}</div>
+                </div>
+              )}
+            </div>
+            <p className="text-base leading-snug">
+              Play the learning loop instead of the inference loop: read the dataset, run the forward pass, check the loss, follow the
+              gradient back, then update. Short target sentences, repeated until they stick — the same runner, learning instead of generating.
+            </p>
+            <Controls touch={touch} />
+            <div className="rounded-xl bg-sun/60 p-4 text-sm leading-snug font-semibold">
+              Each pass teaches one short sentence. Match the target token, keep predictions close, and finish the epoch with the lowest loss.
+            </div>
+            <nav aria-label="Training levels" className="mt-auto">
+              <ol className="divide-y-2 divide-ink/10 border-y-2 border-ink/10">
+                {TRAINING_LEVELS.map((l, i) => {
+                  const open = i <= trainingUnlocked;
+                  return (
+                    <li key={l.name}>
+                      <button
+                        type="button"
+                        disabled={!open}
+                        onClick={() => onTraining(i)}
                         className={cn(
                           "flex min-h-11 w-full items-center gap-3 px-1 text-left text-base font-bold",
                           open ? "hover:bg-sun" : "cursor-not-allowed text-ink/60",
@@ -258,7 +352,7 @@ function GlobalBoardSection({
   onPlayerName,
   myRunIds,
 }: {
-  boardMode: "classic" | "live";
+  boardMode: "classic" | "live" | "training";
   localBoard: RunEntry[];
   playerName: string;
   onPlayerName: (name: string) => void;
@@ -282,7 +376,7 @@ function GlobalBoardSection({
   const mine = new Set(myRunIds);
   return (
     <section aria-label="Global leaderboard" className="rounded-xl bg-ink/5 p-4">
-      <h2 className="text-sm font-extrabold tracking-wide">GLOBAL LEADERBOARD — {boardMode === "live" ? "LIVE" : "CLASSIC"}</h2>
+      <h2 className="text-sm font-extrabold tracking-wide">GLOBAL LEADERBOARD — {boardMode === "live" ? "LIVE" : boardMode === "training" ? "TRAINING" : "CLASSIC"}</h2>
       <label className="mt-3 flex items-center gap-2 text-sm font-semibold">
         <span className="shrink-0">Playing as</span>
         <input
@@ -305,7 +399,7 @@ function GlobalBoardSection({
                 <li key={`${e.date}-${i}`} className="flex items-baseline gap-2">
                   <span className="w-6 shrink-0">{i + 1}.</span>
                   <span className="narrow text-base font-extrabold">{e.score.toLocaleString("en-US")}</span>
-                  <span className="flex-1">{e.mode === "live" ? `Live level ${e.levelIndex + 1}` : `Classic level ${e.levelIndex + 1}`}</span>
+                  <span className="flex-1">{e.mode === "live" ? `Live level ${e.levelIndex + 1}` : e.mode === "training" ? `Training level ${e.levelIndex + 1}` : `Classic level ${e.levelIndex + 1}`}</span>
                   <span className="text-ink/60">{e.right}/{e.total}</span>
                   <span className="text-ink/60">{new Date(e.date).toLocaleDateString("en-GB", { day: "numeric", month: "short" })}</span>
                 </li>
@@ -318,7 +412,7 @@ function GlobalBoardSection({
       )}
       {configured === true && entries.length === 0 && (
         <p className="mt-3 text-sm font-semibold text-ink/60">
-          No scores published yet in {boardMode === "live" ? "Live" : "Classic"} — finish a run and be the first.
+          No scores published yet in {boardMode === "live" ? "Live" : boardMode === "training" ? "Training" : "Classic"} — finish a run and be the first.
         </p>
       )}
       {configured === true && entries.length > 0 && (
@@ -344,7 +438,7 @@ function GlobalBoardSection({
 /** name + Publish block on the end screens. */
 function PublishScore({ s, playerName, onPlayerName, onPublish, publishState, publishRank }: { s: Snapshot } & PublishProps) {
   const [draft, setDraft] = useState(playerName);
-  const modeLabel = s.mode === "live" ? "Live" : "Classic";
+  const modeLabel = s.mode === "live" ? "Live" : s.mode === "training" ? "Training" : "Classic";
   if (publishState === "published") {
     return (
       <p className="text-base font-bold" role="status">
@@ -413,6 +507,11 @@ function pctLabel(weights: number[], i: number): string {
  *  output-token list if a run has no gate log. */
 function MistakeReview({ s }: { s: Snapshot }) {
   const gates = s.recording?.gates ?? [];
+  const isTraining = s.mode === "training";
+  const kindLabels = isTraining ? { tokenize: "Dataset", attend: "Loss", sample: "Update" } : GATE_KIND_LABEL;
+  const kindNotes = isTraining
+    ? { tokenize: "Wrong piece from the batch.", attend: "Prediction did not match the target.", sample: "Update choice missed the best step." }
+    : GATE_KIND_NOTE;
   const missed = gates.filter((g) => g.picked !== g.correct);
   const wrongOutput = s.output.filter((o) => !o.ok);
   if (missed.length === 0 && wrongOutput.length === 0) {
@@ -434,13 +533,13 @@ function MistakeReview({ s }: { s: Snapshot }) {
       <ol className="mt-2 flex flex-col gap-2.5 text-base">
         {missed.map((g, i) => (
           <li key={`${g.kind}-${i}`} className="leading-snug">
-            <span className="font-extrabold">{GATE_KIND_LABEL[g.kind]}</span>
+            <span className="font-extrabold">{kindLabels[g.kind]}</span>
             <span className="font-semibold text-ink/55"> — {g.ask}</span>
             <div className="font-semibold">
               You picked <span className="font-extrabold">“{g.labels[g.picked] ?? "?"}”{pctLabel(g.weights, g.picked)}</span> — best was{" "}
               <span className="font-extrabold">“{g.labels[g.correct] ?? "?"}”{pctLabel(g.weights, g.correct)}</span>.
             </div>
-            <div className="text-sm font-semibold text-ink/60">{GATE_KIND_NOTE[g.kind]}</div>
+            <div className="text-sm font-semibold text-ink/60">{kindNotes[g.kind]}</div>
           </li>
         ))}
         {missed.length === 0 &&
@@ -450,7 +549,7 @@ function MistakeReview({ s }: { s: Snapshot }) {
               <div className="font-semibold">
                 You picked <span className="font-extrabold">“{o.text}”</span> — best was <span className="font-extrabold">“{o.expected}”</span>.
               </div>
-              <div className="text-sm font-semibold text-ink/60">{GATE_KIND_NOTE.sample}</div>
+              <div className="text-sm font-semibold text-ink/60">{kindNotes.sample}</div>
             </li>
           ))}
       </ol>
@@ -485,8 +584,13 @@ export function completionRecap(s: Pick<Snapshot, "mode" | "output" | "recording
   const inventions = Math.max(0, generated - topPicks);
   const last = s.output[s.output.length - 1]?.text.trim();
   const tail = last ? ` Last pick: “${last}”.` : "";
+  if (s.mode === "training") {
+    return `${generated} predictions · ${topPicks} matched.${tail}`;
+  }
   if (s.mode === "live") {
-    return `${generated} tokens generated · ${topPicks} top picks · ${inventions} ${inventions === 1 ? "invention" : "inventions"}.${tail}`;
+    const strat = (s.recording?.strategy ?? "").trim();
+    const prefix = strat ? `${strat[0].toUpperCase()}${strat.slice(1)} · ` : "";
+    return `${prefix}${generated} tokens generated · ${topPicks} top picks · ${inventions} ${inventions === 1 ? "invention" : "inventions"}.${tail}`;
   }
   return `${generated} tokens written · ${topPicks} matched.${tail}`;
 }
@@ -497,7 +601,7 @@ function CompletionRecap({ s }: { s: Snapshot }) {
   if (!sentence) return null;
   return (
     <section aria-label="Completed sentence" className="rounded-xl border-2 border-ink bg-sun/50 p-4">
-      <h3 className="text-sm font-extrabold tracking-wide">{s.mode === "live" ? "GENERATED SENTENCE" : "COMPLETED SENTENCE"}</h3>
+      <h3 className="text-sm font-extrabold tracking-wide">{s.mode === "live" ? "GENERATED SENTENCE" : s.mode === "training" ? "LEARNED SENTENCE" : "COMPLETED SENTENCE"}</h3>
       <p className="mt-1 text-lg leading-snug font-bold whitespace-pre-wrap">“{sentence}”</p>
       <p className="mt-1 text-sm font-semibold text-ink/70">{completionRecap(s)}</p>
     </section>
@@ -531,7 +635,7 @@ export function PauseScreen({
   onRestart: () => void;
   onQuit: () => void;
 }) {
-  const title = s.mode === "live" ? `Live level ${s.levelIndex + 1}: ${getLiveLevel(s.levelIndex).name}` : `Level ${s.levelIndex + 1}: ${getLevel(s.levelIndex).level.name}`;
+  const title = s.mode === "live" ? `Live level ${s.levelIndex + 1}: ${getLiveLevel(s.levelIndex).name}` : s.mode === "training" ? `Training ${s.levelIndex + 1}: ${getTrainingLevel(s.levelIndex).name}` : `Level ${s.levelIndex + 1}: ${getLevel(s.levelIndex).level.name}`;
   return (
     <Panel label="Paused">
       <H2>Paused</H2>
@@ -562,11 +666,16 @@ function Stats({ rows }: { rows: [string, string][] }) {
 export function ClearScreen({ s, onNext, onReplay, onQuit, ...publish }: { s: Snapshot; onNext: () => void; onReplay: () => void; onQuit: () => void } & PublishProps) {
   const wrong = s.output.filter((o) => !o.ok).length;
   const isLive = s.mode === "live";
+  const isTraining = s.mode === "training";
   const nextLabel = "Next level";
   return (
     <Panel label="Run complete">
       <H2>{wrong === 0 ? "Sequence complete" : "Complete, with some invention"}</H2>
-      {isLive && <p className="text-lg font-bold">Live level {s.levelIndex + 1}: {getLiveLevel(s.levelIndex).name}</p>}
+      {isLive ? (
+        <p className="text-lg font-bold">Live level {s.levelIndex + 1}: {getLiveLevel(s.levelIndex).name}</p>
+      ) : isTraining ? (
+        <p className="text-lg font-bold">Training {s.levelIndex + 1}: {getTrainingLevel(s.levelIndex).name}</p>
+      ) : null}
       <div>
         <ContextLine s={s} className="text-xl leading-relaxed sm:text-2xl" />
         {wrong > 0 && <p className="mt-2 text-base">Black tokens were unlikely picks. The model has to carry on from them anyway.</p>}

@@ -47,7 +47,8 @@ function clientIp(req) {
 
 async function handleGet(req, res, storage) {
   if (!storage) return res.status(503).json({ configured: false, entries: [] });
-  const mode = req.query?.mode === "classic" ? "classic" : "live";
+  const qm = req.query?.mode;
+  const mode = qm === "classic" || qm === "training" ? qm : "live";
   const rawLevel = req.query?.level;
   const level =
     rawLevel === undefined || rawLevel === "all" ? null : Number.parseInt(String(rawLevel), 10);
@@ -64,7 +65,7 @@ async function handleGet(req, res, storage) {
         entries.push({
           name: parsed.name,
           score: parsed.score,
-          mode: parsed.mode === "classic" ? "classic" : "live",
+          mode: parsed.mode === "classic" || parsed.mode === "training" ? parsed.mode : "live",
           levelIndex: Number.isInteger(parsed.levelIndex) ? parsed.levelIndex : 0,
           right: Number.isInteger(parsed.right) ? parsed.right : 0,
           total: Number.isInteger(parsed.total) ? parsed.total : 0,
