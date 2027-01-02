@@ -117,6 +117,22 @@ export default function Hud({ s, touch, muted, onMute, onPause }: Props) {
           <div className="mt-1 text-xl leading-tight font-extrabold text-balance sm:text-2xl short:mt-0 short:text-base!">{s.ask}</div>
           {s.liveInfo && <div className="mt-0.5 text-xs font-semibold text-ink/55">{s.liveInfo}</div>}
           {s.cache > 0 && <div className="mt-0.5 text-xs font-extrabold text-ink/70">KV cache ×{s.cache}</div>}
+          {s.mode === "training" && (
+            <div className="mx-auto mt-2 flex max-w-72 items-center gap-2">
+              <span className="text-xs font-extrabold whitespace-nowrap">Loss {s.loss.toFixed(2)}</span>
+              <div className="h-2.5 flex-1 overflow-hidden rounded-[2px] bg-ink/15">
+                <div className="h-full bg-ink transition-all duration-300" style={{ width: `${Math.max(4, Math.min(100, (s.loss / 2.5) * 100))}%` }} />
+              </div>
+            </div>
+          )}
+          {s.mode === "quantize" && (
+            <div className="mx-auto mt-2 flex max-w-72 items-center gap-2">
+              <span className="text-xs font-extrabold whitespace-nowrap">Err {s.qerror.toFixed(3)}</span>
+              <div className="h-2.5 flex-1 overflow-hidden rounded-[2px] bg-ink/15">
+                <div className="h-full bg-ink transition-all duration-300" style={{ width: `${Math.max(4, Math.min(100, (s.qerror / 0.12) * 100))}%` }} />
+              </div>
+            </div>
+          )}
           {s.replayInfo && <div className="mt-0.5 text-xs font-extrabold tracking-wide text-ink/70">{s.replayInfo}</div>}
           {s.dims && (
             <div className="mx-auto mt-2 flex max-w-72 gap-0.5 short:mt-1" role="img" aria-label={`${s.dims.got} of ${s.dims.total} vector values collected`}>
@@ -181,9 +197,9 @@ export default function Hud({ s, touch, muted, onMute, onPause }: Props) {
             {s.mode === "live" ? (
               <>Live level {s.levelIndex + 1}, token {s.pass + 1} of {s.passes}</>
             ) : s.mode === "training" ? (
-              <>Training {s.levelIndex + 1}, token {s.pass + 1} of {s.passes}</>
+              <>Training {s.levelIndex + 1} · epoch {s.pass + 1}/{s.passes} · loss {s.loss.toFixed(2)}</>
             ) : s.mode === "quantize" ? (
-              <>Quantize {s.levelIndex + 1}, token {s.pass + 1} of {s.passes}</>
+              <>Quantize {s.levelIndex + 1} · chunk {s.pass + 1}/{s.passes} · err {s.qerror.toFixed(3)}</>
             ) : (
               <>Level {s.levelIndex + 1}, token {s.pass + 1} of {s.passes}</>
             )}

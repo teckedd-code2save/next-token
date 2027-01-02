@@ -38,6 +38,12 @@ export interface PassCtx {
   appendScale: number;
   /** Inference vs training vs quantization theming for titles/asks. */
   theme: "inference" | "training" | "quantize";
+  /** Tokens in the starting prompt (pass indices are offset by this). */
+  seedCount: number;
+  /** Training only: fixed target continuation the model is trained toward. */
+  targets?: string[];
+  /** Quantize only: weight chunks to compress, one per pass. */
+  qWeights?: number[][];
 }
 
 function pick<T>(arr: T[], rng: () => number) {
@@ -112,11 +118,34 @@ function recentKey(ctx: PassCtx): { key: string; others: [string, string] } {
   return { key, others: [others[0], others[1]] };
 }
 
-function addSampleGate(track: Track, ctx: PassCtx, secStart: number, pass: number, preds: Candidate[], ask = "Pick the most likely token"): { s: number; correct: number } {
+function addSampleGate(track: Track, ctx: PassCtx, secStart: number, pass: number, preds: Candidate[], ask = "Pick the most likely token", targetToken?: string): { s: number; correct: number } {
   const { v, diff, rng } = ctx;
   const at = secStart + v * (diff.read * 0.8);
   if (rng() < diff.clutter * 0.5) row(ctx, track, secStart + v * diff.read * 0.3, "sample", true);
   while (preds.length < 3) preds.push({ token: ".", p: 0.05 });
+  // Training: the correct lane is the fixed target token (teacher forcing
+  // feeds it back in after the gate); the model's guesses are distractors.
+  if (targetToken) {
+    const distractors = preds.filter((p) => p.token !== targetToken).slice(0, 2);
+    while (distractors.length < 2) distractors.push({ token: ".", p: 0.05 });
+    const targetP = preds.find((p) => p.token === targetToken)?.p ?? 0.05;
+    const opts: GateOption[] = [
+      { label: show(targetToken), weight: targetP, token: targetToken },
+      { label: show(distractors[0].token), weight: distractors[0].p, token: distractors[0].token },
+      { label: show(distractors[1].token), weight: distractors[1].p, token: distractors[1].token },
+    ];
+    for (let i = opts.length - 1; i > 0; i--) {
+      const j = Math.floor(rng() * (i + 1));
+      [opts[i], opts[j]] = [opts[j], opts[i]];
+    }
+    const correct = opts.findIndex((o) => o.token === targetToken);
+    track.gates.push({ kind: "sample", s: at, options: opts, correct, ask, index: pass, picked: null });
+    track.solutions.push({ s: at, lane: correct });
+    ctx.lastLane = correct;
+    ctx.lastWasMove = false;
+    track.level.output.push(targetToken as never);
+    return { s: at, correct };
+  }
   const order = [0, 1, 2];
   for (let i = order.length - 1; i > 0; i--) {
     const j = Math.floor(rng() * (i + 1));
@@ -274,6 +303,20 @@ export function getQuantizeLevel(index: number): LiveLevel {
   return { ...last, diff: { ...last.diff, speed: Math.min(33, last.diff.speed + (index - 2) * 0.7) } };
 }
 
+/** The fixed sentence a training run teaches: greedy continuation of the
+ *  seed prompt, computed once so every epoch targets the same tokens. */
+function greedyRollout(startingContext: string[], n: number): string[] {
+  const out: string[] = [];
+  const ctx = [...startingContext];
+  for (let i = 0; i < n; i++) {
+    const ranked = model().predict(lmTokenize(ctx.join("")), 20);
+    const tok = ranked[0]?.token ?? ".";
+    out.push(tok);
+    ctx.push(tok);
+  }
+  return out;
+}
+
 export function nextCandidates(tokens: string[], rand: () => number = Math.random, strategy: LiveStrategy = "balanced"): Candidate[] {
   const ranked = model().predict(lmTokenize(tokens.join("")), 20);
   if (ranked.length <= 3) return ranked;
@@ -337,7 +380,12 @@ export function makeLiveTrack(seed: number, startingContext: string[], initialCa
     solutions: [],
     finish: 0,
   };
-  const ctx: PassCtx = { v, rng, diff: liveDiff, lastLane: 1, lastWasMove: false, contextPieces: [...startingContext], embedScale: passScale, appendScale: passScale, theme };
+  const targets = theme === "training" ? greedyRollout(startingContext, maxPasses) : undefined;
+  const qWeights =
+    theme === "quantize"
+      ? Array.from({ length: maxPasses }, () => Array.from({ length: 4 }, () => Math.round((rng() * 3.6 - 1.8) * 100) / 100))
+      : undefined;
+  const ctx: PassCtx = { v, rng, diff: liveDiff, lastLane: 1, lastWasMove: false, contextPieces: [...startingContext], embedScale: passScale, appendScale: passScale, theme, seedCount: startingContext.length, targets, qWeights };
 
   let s = v * 0.4;
   // Prefill tokenize for the starting prompt.
@@ -373,6 +421,24 @@ export function makeTrainingTrack(seed: number, startingContext: string[], initi
   return makeLiveTrack(seed, startingContext, initialCandidates, maxPasses, levelIndex, "training");
 }
 
+/**
+ * Round a chunk of weights onto an integer grid (block quantization with a
+ * per-chunk scale). `clip` simulates botching the clipping range: outliers
+ * are clamped to 80% of the range first, which raises the error.
+ */
+export function quantizeChunk(weights: number[], bits: number, clip: boolean): { scale: number; out: number[]; err: number } {
+  const limit = Math.max(0.01, ...weights.map((w) => Math.abs(w)));
+  const cap = clip ? limit * 0.8 : limit;
+  const steps = Math.max(1, 2 ** (bits - 1) - 1);
+  const scale = cap / steps || 1;
+  const out = weights.map((w) => {
+    const c = Math.max(-cap, Math.min(cap, w));
+    return Math.round(c / scale) * scale;
+  });
+  const err = weights.reduce((s, w, i) => s + Math.abs(out[i] - w), 0) / Math.max(1, weights.length);
+  return { scale, out, err };
+}
+
 /** Quantization-path track: same runner, compressing weights instead of learning. */
 export function makeQuantizeTrack(seed: number, startingContext: string[], initialCandidates: Candidate[], maxPasses: number, levelIndex = 0): Track & { _ctx: PassCtx; _maxPasses: number } {
   return makeLiveTrack(seed, startingContext, initialCandidates, maxPasses, levelIndex, "quantize");
@@ -390,7 +456,7 @@ export function appendPass(track: Track, chosenToken: string, nextCandidates: Ca
   const startAt = track.sections[track.sections.length - 1].end;
   buildDecodePass(track, ctx, startAt, ctx.contextPieces.length, nextCandidates);
   track.finish = track.sections[track.sections.length - 1].end + ctx.v * 2;
-  pushSection(track, { stage: "loop", title: ctx.theme === "training" ? "Next" : "Append", pass: ctx.contextPieces.length, start: track.finish - ctx.v, end: track.finish + 3000, final: true });
+  pushSection(track, { stage: "loop", title: ctx.theme === "training" ? "Update" : ctx.theme === "quantize" ? "Ship" : "Append", pass: ctx.contextPieces.length, start: track.finish - ctx.v, end: track.finish + 3000, final: true });
 }
 
 function decoysFor(target: string, ctx: PassCtx): string[] {
@@ -503,7 +569,7 @@ function buildDecodePass(track: Track, ctx: PassCtx, start: number, pass: number
   });
 
   addSec("sample", ctx.theme === "training" ? "Loss" : ctx.theme === "quantize" ? "Quality check" : "Sample", (secStart) => {
-    addSampleGate(track, ctx, secStart, pass, preds, ctx.theme === "training" ? "Head: pick the prediction that cuts loss" : ctx.theme === "quantize" ? "Quality check: pick the closest output" : "Pick the most likely token");
+    addSampleGate(track, ctx, secStart, pass, preds, ctx.theme === "training" ? "Head: pick the prediction that cuts loss" : ctx.theme === "quantize" ? "Quality check: pick the closest output" : "Pick the most likely token", ctx.theme === "training" ? ctx.targets?.[pass - ctx.seedCount] : undefined);
     return secStart + v * 0.5;
   });
 }

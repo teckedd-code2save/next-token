@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { GateLogEntry, Snapshot } from "../game/engine";
-import { getLiveLevel, getQuantizeLevel, getTrainingLevel, LIVE_LEVELS, QUANTIZE_LEVELS, TRAINING_LEVELS, type LiveStrategy } from "../game/liverun";
-import type { LiveTopic } from "../game/livemodel";
+import { getLiveLevel, getQuantizeLevel, getTrainingLevel, LIVE_LEVELS, nextCandidates, QUANTIZE_LEVELS, TRAINING_LEVELS, type LiveStrategy } from "../game/liverun";
+import { randomSeed, type LiveTopic } from "../game/livemodel";
 import { getLevel } from "../game/levels";
 import { cn } from "../utils/cn";
 import type { RunEntry } from "../utils/leaderboard";
@@ -68,19 +68,69 @@ function Controls({ touch }: { touch: boolean }) {
   );
 }
 
-function ModePill({ active, onClick, icon, title, sub }: { active: boolean; onClick: () => void; icon: ReactNode; title: string; sub: string }) {
+/** Small looping preview: tokens appear one at a time, then restart. */
+function TypingPreview({ tokens, speed = 480, mono = false }: { tokens: string[]; speed?: number; mono?: boolean }) {
+  const [n, setN] = useState(1);
+  useEffect(() => {
+    const id = setInterval(() => setN((v) => (v >= tokens.length ? 0 : v + 1)), speed);
+    return () => clearInterval(id);
+  }, [tokens, speed]);
+  return (
+    <p className={cn("min-h-10 text-sm leading-snug font-bold break-words", mono && "font-mono text-xs")}>
+      {tokens.slice(0, n).join("")}
+      <span className="animate-pulse">▍</span>
+    </p>
+  );
+}
+
+/** Training preview: the loss ticking down across epochs. */
+function LossPreview() {
+  const [loss, setLoss] = useState(2.4);
+  useEffect(() => {
+    const id = setInterval(() => setLoss((v) => (v <= 0.32 ? 2.4 : v * 0.86)), 520);
+    return () => clearInterval(id);
+  }, []);
+  return (
+    <div className="min-h-10">
+      <p className="text-sm font-bold">loss {loss.toFixed(2)} ↓</p>
+      <div className="mt-1.5 h-2 rounded bg-ink/15">
+        <div className="h-full rounded bg-ink transition-all duration-500" style={{ width: `${Math.max(6, Math.min(100, (loss / 2.4) * 100))}%` }} />
+      </div>
+    </div>
+  );
+}
+
+/** Topic preview: a real opening from the in-browser model, typed out live. */
+function TopicPreview({ topic }: { topic: LiveTopic }) {
+  const tokens = useMemo(() => {
+    const toks = randomSeed(Math.random, topic);
+    const ctx = [...toks];
+    for (let i = 0; i < 6; i++) {
+      const t = nextCandidates(ctx, Math.random, "greedy")[0]?.token;
+      if (!t) break;
+      ctx.push(t);
+      toks.push(t);
+      if (t.trim() === ".") break;
+    }
+    return toks;
+  }, [topic]);
+  return <TypingPreview tokens={tokens} speed={520} />;
+}
+
+function ModeCard({ active, onClick, icon, title, sub, children }: { active: boolean; onClick: () => void; icon: ReactNode; title: string; sub: string; children: ReactNode }) {
   return (
     <button
       type="button"
       onClick={onClick}
+      aria-pressed={active}
       className={cn(
-        "flex flex-1 flex-col items-start gap-1 rounded-xl border-2 p-3 text-left transition",
+        "flex flex-col gap-1.5 rounded-xl border-2 p-3 text-left transition",
         active ? "border-ink bg-sun" : "border-ink/25 hover:border-ink/60",
       )}
-      aria-pressed={active}
     >
-      <div className="flex items-center gap-2 text-lg font-extrabold">{icon}{title}</div>
-      <div className="text-sm leading-snug font-semibold text-balance">{sub}</div>
+      <div className="flex items-center gap-1.5 text-base font-extrabold">{icon}{title}</div>
+      <div className="text-xs leading-snug font-semibold text-balance">{sub}</div>
+      <div className="mt-1 w-full border-t-2 border-ink/10 pt-1.5">{children}</div>
     </button>
   );
 }
@@ -138,28 +188,16 @@ export function TitleScreen({
           </p>
         </div>
 
-        <div role="group" aria-label="Game mode" className="flex gap-2">
-          <ModePill
-            active={tab === "infer"}
-            onClick={() => setTab("infer")}
-            icon={<span aria-hidden>✨</span>}
-            title="Infer"
-            sub="Run a trained model — real predictions, one token at a time."
-          />
-          <ModePill
-            active={tab === "training"}
-            onClick={() => setTab("training")}
-            icon={<span aria-hidden>🎓</span>}
-            title="Training"
-            sub="Play the learning loop: embed, attend, loss, update."
-          />
-          <ModePill
-            active={tab === "quantize"}
-            onClick={() => setTab("quantize")}
-            icon={<span aria-hidden>🗜️</span>}
-            title="Quantize"
-            sub="Shrink the model, keep the quality."
-          />
+        <div role="group" aria-label="Game mode" className="grid grid-cols-3 gap-2">
+          <ModeCard active={tab === "infer"} onClick={() => setTab("infer")} icon={<span aria-hidden>✨</span>} title="Infer" sub="Run a trained model.">
+            <TypingPreview tokens={["The", " cat", " sat", " on", " the", " warm", " mat", "."]} />
+          </ModeCard>
+          <ModeCard active={tab === "training"} onClick={() => setTab("training")} icon={<span aria-hidden>🎓</span>} title="Training" sub="Train it until the loss falls.">
+            <LossPreview />
+          </ModeCard>
+          <ModeCard active={tab === "quantize"} onClick={() => setTab("quantize")} icon={<span aria-hidden>🗜️</span>} title="Quantize" sub="Compress weights, check drift.">
+            <TypingPreview mono tokens={["0.73→0.72 ", "-1.24→-1.25 ", "0.08→0.08 ", "+0.41→0.42"]} />
+          </ModeCard>
         </div>
 
         {tab === "infer" ? (
@@ -193,19 +231,22 @@ export function TitleScreen({
                 </button>
               ))}
             </div>
-            <div className="flex flex-wrap items-center gap-2">
+            <div>
               <span className="text-sm font-extrabold tracking-wide">Path</span>
-              {(["story", "code", "critters", "model"] as LiveTopic[]).map((tp) => (
-                <button
-                  key={tp}
-                  type="button"
-                  aria-pressed={liveTopic === tp}
-                  onClick={() => onLiveTopic(tp)}
-                  className={cn("min-h-11 rounded-xl border-2 px-3 text-base font-extrabold capitalize", liveTopic === tp ? "border-ink bg-sun" : "border-ink/25 hover:border-ink/60")}
-                >
-                  {tp}
-                </button>
-              ))}
+              <div className="mt-2 grid grid-cols-2 gap-2">
+                {(["story", "code", "critters", "model"] as LiveTopic[]).map((tp) => (
+                  <button
+                    key={tp}
+                    type="button"
+                    aria-pressed={liveTopic === tp}
+                    onClick={() => onLiveTopic(tp)}
+                    className={cn("rounded-xl border-2 p-3 text-left transition", liveTopic === tp ? "border-ink bg-sun" : "border-ink/25 hover:border-ink/60")}
+                  >
+                    <div className="text-base font-extrabold capitalize">{tp}</div>
+                    <TopicPreview topic={tp} />
+                  </button>
+                ))}
+              </div>
             </div>
             <div className="rounded-xl bg-sun/60 p-4 text-sm leading-snug font-semibold">
               Clear a level by writing its whole sentence. You lose coherence when you pick an improbable token or hit a black block. Your score carries into the
@@ -253,12 +294,12 @@ export function TitleScreen({
               )}
             </div>
             <p className="text-base leading-snug">
-              Play the learning loop instead of the inference loop: read the dataset, run the forward pass, check the loss, follow the
-              gradient back, then update. Short target sentences, repeated until they stick — the same runner, learning instead of generating.
+              Train a model on one target sentence until the loss falls: embed + position, attend, feed-forward, then the head
+              predicts — ground truth is fed back each epoch (teacher forcing), so only the loss moves.
             </p>
             <Controls touch={touch} />
             <div className="rounded-xl bg-sun/60 p-4 text-sm leading-snug font-semibold">
-              Each pass teaches one short sentence. Match the target token, keep predictions close, and finish the epoch with the lowest loss.
+              Every epoch makes the same prediction again. Right picks cut the loss; wrong picks raise it — finish with the lowest loss you can.
             </div>
             <nav aria-label="Training levels" className="mt-auto">
               <ol className="divide-y-2 divide-ink/10 border-y-2 border-ink/10">
@@ -299,7 +340,7 @@ export function TitleScreen({
             </div>
             <p className="text-base leading-snug">
               Take a trained model and shrink it without wrecking it: round the weights to a grid, clip the outliers, store
-              small ints, then check the output still matches the original — the same runner, compressing instead of generating.
+              small ints, then run a quality check. You produce the quantized model chunk by chunk — the results screen shows the artifact you built.
             </p>
             <Controls touch={touch} />
             <div className="rounded-xl bg-sun/60 p-4 text-sm leading-snug font-semibold">
@@ -611,6 +652,25 @@ export function completionRecap(s: Pick<Snapshot, "mode" | "output" | "recording
 }
 
 /** The just-completed sentence plus a recap of how this run actually went. */
+/** Quantize results: the artifact produced during the run (weights before → after). */
+function QuantArtifact({ s }: { s: Snapshot }) {
+  const q = s.recording?.quant;
+  if (!q || !q.entries.length) return null;
+  const pairs = q.entries.slice(0, 6).map((e) => `${e.from.toFixed(2)}→${e.to.toFixed(2)}`).join("  ");
+  const saved = Math.round((1 - q.bits / 32) * 100);
+  return (
+    <div className="rounded-xl bg-sun/60 p-4">
+      <p className="text-xs font-extrabold tracking-wide">QUANTIZED MODEL · INT{q.bits}</p>
+      <p className="mt-1 font-mono text-sm font-bold break-words">
+        {pairs} …
+      </p>
+      <p className="mt-1 text-sm font-semibold">
+        {q.entries.length} weights · scale {q.scale.toFixed(3)} · mean error {q.meanErr.toFixed(3)} · size −{saved}%
+      </p>
+    </div>
+  );
+}
+
 function CompletionRecap({ s }: { s: Snapshot }) {
   const sentence = fullGeneratedSentence(s);
   if (!sentence) return null;
@@ -707,6 +767,7 @@ export function ClearScreen({ s, onNext, onReplay, onQuit, ...publish }: { s: Sn
       />
       <MistakeReview s={s} />
       <CompletionRecap s={s} />
+      <QuantArtifact s={s} />
       <PublishScore s={s} {...publish} />
       <div className="flex flex-wrap gap-3">
         <Primary onClick={onNext} wait={800}>{nextLabel}</Primary>
@@ -731,6 +792,7 @@ export function OverScreen({ s, best, isBest, onRetry, onReplay, onQuit, ...publ
         ]}
       />
       <MistakeReview s={s} />
+      <QuantArtifact s={s} />
       <p className="text-lg leading-snug">
         {s.mode === "live" ? `Retrying puts you back at the start of live level ${s.levelIndex + 1} with the score you had there, and a fresh seed.` : `Retrying puts you back at the start of level ${s.levelIndex + 1} with the score you had there.`}
       </p>

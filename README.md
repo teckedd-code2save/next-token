@@ -11,8 +11,9 @@ Three modes:
   with backoff to trigrams, bigrams and unigrams, plus a repetition penalty,
   trained on ~700 baked-in sentences). No server, no API key, no cost: the
   gates at the Sample stage are the model's candidates with their
-  probabilities, the token you pick is fed back as the next input, and the
-  sentence you build is never written down anywhere in advance. Each infer
+  probabilities (shown at every Sample gate — you are the sampler), the
+  token you pick is fed back as the next input, and the sentence you build
+  is never written down anywhere in advance. Each infer
   stage ends by showing the full sentence you generated and a recap of your
   picks. Pick a **sampling strategy** (Greedy: always the top token;
   Balanced: top token plus two sampled from the next ranks; Wild: a wider,
@@ -25,10 +26,17 @@ Three modes:
   (Q·K → softmax → ×V) → Feed-forward + Norm → Loss (output head vs target)
   → Backward + Update. Short target sentences are taught a pass at a time
   (First epoch, Lower loss, Generalise), with the learned sentence and a
-  matched-picks recap on the results screen.
+  matched-picks recap on the results screen. The target is fixed per run and
+  fed back after every gate (teacher forcing), so mistakes raise the loss
+  instead of derailing the context — right picks drive the HUD loss meter
+  down across epochs.
 - **Quantize** — take a trained model and shrink it: Weights → Round →
   Clip → store as small ints → Quality check → Ship (32→8-bit, 8→4-bit,
-  Ship small), checking the output still matches the original.
+  Ship small), checking the output still matches the original. Each pass
+  actually compresses a chunk of weights onto the bit grid (botched clips
+  and checks add measurable error), and the results screen shows the
+  artifact you produced: before → after values, scale, mean error and
+  size saving.
 
 **Accurate description:** a 3D browser runner in which you are a token
 passing through a language model's inference pipeline — tokenize, embed,

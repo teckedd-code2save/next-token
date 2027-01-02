@@ -6,7 +6,7 @@ import { bend, curved, faceMaterial, solid, textMaterial } from "./materials";
 import { INK, PAPER, STAGE_COLOR } from "./palette";
 import { buildChunk, buildRoad, buildSign, CHUNK, disposeChunk } from "./scenery";
 import { buildTrack, LANE, laneX, makeRng, type Gate, type Obstacle, type Pickup, type Section, type Track } from "./track";
-import { appendPass, makeLiveTrack, nextCandidates, type Candidate, type LiveStrategy } from "./liverun";
+import { appendPass, makeLiveTrack, nextCandidates, quantizeChunk, type Candidate, type LiveStrategy } from "./liverun";
 
 export type Mode = "classic" | "live" | "training" | "quantize";
 
@@ -55,6 +55,8 @@ export interface RunRecording {
   strategy?: string;
   /** Live topic path the seed came from. */
   topic?: string;
+  /** Quantize mode: the produced artifact (chunk-wise quantized weights). */
+  quant?: { bits: number; scale: number; entries: { from: number; to: number }[]; meanErr: number };
 }
 
 export interface Snapshot {
@@ -84,6 +86,10 @@ export interface Snapshot {
   liveMs: number;
   /** Stored KV-cache reveals waiting for the next gate (Live/Training). */
   cache: number;
+  /** Training only: current loss (lower is better). 0 in other modes. */
+  loss: number;
+  /** Quantize only: mean absolute quantization error so far. */
+  qerror: number;
   /** The run so far, for replay. Null in the title-screen demo. */
   recording: RunRecording | null;
   /** Replay mode only: a caption line for the HUD. */
@@ -404,6 +410,14 @@ export class Engine {
   private liveMs = 1;
   private liveStrategy: LiveStrategy = "balanced";
   private liveTopic = "story";
+  /** Training: current loss, driven down by right picks, up by wrong ones. */
+  private loss = 2.4;
+  /** Quantize: running mean absolute quantization error. */
+  private qErrSum = 0;
+  private qErrCount = 0;
+  private qAttendOk = true;
+  private modeTint = new THREE.Color(0xffffff);
+  private tmpColor = new THREE.Color();
   /** KV-cache reveals banked from pickups, spent on the next gate. */
   private cacheReveals = 0;
 
@@ -566,6 +580,11 @@ export class Engine {
     this.hint = null;
     this.hintRow = -1;
     this.cacheReveals = 0;
+    this.loss = 2.4;
+    this.qErrSum = 0;
+    this.qErrCount = 0;
+    this.qAttendOk = true;
+    this.modeTint.setHex(this.mode === "training" ? 0xd9914a : this.mode === "quantize" ? 0x8a5fd6 : this.mode === "live" ? 0x4a90d9 : 0xffffff);
     this.hintsShown.clear();
     this.lane = 1;
     this.x = this.y = this.vy = this.duck = this.jumpBuffer = this.invulnerable = this.shake = this.squash = 0;
@@ -812,6 +831,38 @@ export class Engine {
     return laneX(o.from) + (laneX(o.lane) - laneX(o.from)) * u * u * (3 - 2 * u);
   }
 
+  /** Quantize mode: compress this pass's weight chunk onto the bit grid
+   *  and record it in the produced artifact. A botched clip gate clamps the
+   *  range (more error); a botched quality check knocks the biggest weight
+   *  one step off the grid. */
+  private finalizeQuantChunk(passIdx: number, sampleOk: boolean) {
+    if (this.replaying || !this.recording) return;
+    const ctx = (this.track as Track & { _ctx: { qWeights?: number[][] } })._ctx;
+    const weights = ctx.qWeights?.[passIdx];
+    if (!weights) return;
+    const bits = this.levelIndex === 0 ? 8 : 4;
+    const res = quantizeChunk(weights, bits, !this.qAttendOk);
+    const out = [...res.out];
+    if (!sampleOk && out.length) {
+      let mi = 0;
+      for (let i = 1; i < out.length; i++) if (Math.abs(out[i]) > Math.abs(out[mi])) mi = i;
+      out[mi] += res.scale;
+    }
+    let err = 0;
+    const entries = weights.map((w, i) => {
+      err += Math.abs(out[i] - w);
+      return { from: w, to: +out[i].toFixed(3) };
+    });
+    err /= Math.max(1, weights.length);
+    this.qErrSum += err;
+    this.qErrCount++;
+    if (!this.recording.quant) this.recording.quant = { bits, scale: res.scale, entries: [], meanErr: 0 };
+    this.recording.quant.bits = bits;
+    this.recording.quant.scale = res.scale;
+    this.recording.quant.entries.push(...entries);
+    this.recording.quant.meanErr = this.qErrSum / Math.max(1, this.qErrCount);
+  }
+
   private resolveGate(g: Gate) {
     const lane = Math.max(0, Math.min(2, Math.round(this.x / LANE) + 1));
     g.picked = lane;
@@ -821,6 +872,11 @@ export class Engine {
     this.choices.total++;
     if (ok) this.choices.right++;
     if (this.cacheReveals > 0) this.cacheReveals--;
+    if (this.mode === "training") {
+      if (ok) this.loss = Math.max(0.05, this.loss * (g.kind === "sample" ? 0.78 : 0.9));
+      else this.loss = Math.min(4, this.loss * (g.kind === "sample" ? 1.3 : 1.15));
+    }
+    if (g.kind === "attend") this.qAttendOk = ok;
     if (this.replaying) {
       this.replayResolved++;
     } else if (this.recording) {
@@ -852,13 +908,15 @@ export class Engine {
       this.setFace(right);
     } else if (g.kind === "sample") {
       this.output.push({ text: label, expected: right, ok });
-      this.append(label);
+      this.append(this.mode === "training" ? right : label);
       if (this.mode === "live" || this.mode === "training" || this.mode === "quantize") {
         const added = this.output.length;
-        // The raw picked token (leading space and all) is what gets appended
-        // to the model context when the next pass is built — exactly once,
-        // in appendPass. The label is only what's painted on screen.
-        const raw = g.options[lane]?.token ?? label;
+        if (this.mode === "quantize") this.finalizeQuantChunk(added - 1, ok);
+        // The raw token fed into the next pass: in training, teacher forcing
+        // feeds back the TARGET token (ground truth), never the player's
+        // pick — mistakes raise the loss but can't derail the context. In
+        // inference the player's own pick is appended (autoregression).
+        const raw = this.mode === "training" ? (g.options[g.correct]?.token ?? label) : (g.options[lane]?.token ?? label);
         if (added < this.liveMaxPasses) {
           // Predict the next pass now, conditioned on this pick, while the
           // player is still running the current one. The in-browser model
@@ -883,9 +941,10 @@ export class Engine {
       this.squash = -0.3;
       this.fx(() => this.sound.correct());
       if (this.replaying) this.say(`Under the hood: pick “${label}” was the top token`, false);
+      else if (this.mode === "training" && g.kind === "sample") this.say(`Loss down · ${this.loss.toFixed(2)}`, false);
     } else {
       const surpriseP = g.kind === "sample" ? (g.options[lane]?.weight ?? 0) : 0;
-      const surprise = (this.mode === "live" || this.mode === "training") && g.kind === "sample" && surpriseP >= 0.15 && !this.replaying;
+      const surprise = this.mode === "live" && g.kind === "sample" && surpriseP >= 0.15 && !this.replaying;
       if (surprise) this.addScore(150);
       this.say(
         this.replaying
@@ -893,9 +952,13 @@ export class Engine {
             ? `Under the hood: you picked “${label}” — top was “${right}”`
             : `Under the hood: you picked “${label}” — answer was “${right}”`
           : g.kind === "sample"
-            ? surprise
-              ? `Plausible invention (+150). “${right}” was top`
-              : `Unlikely token. “${right}” was the best pick`
+            ? this.mode === "training"
+              ? `Loss up. Target was “${right}”`
+              : this.mode === "quantize"
+                ? `Drift added. Closest was “${right}”`
+                : surprise
+                  ? `Plausible invention (+150). “${right}” was top`
+                  : `Unlikely token. “${right}” was the best pick`
             : `The answer was “${right}”`,
         true,
       );
@@ -1155,7 +1218,7 @@ export class Engine {
     this.world.position.z = this.dist;
 
     // Sky and fog drift to the current stage's hue.
-    this.sky.lerp(new THREE.Color(STAGE_COLOR[this.section.stage].sky), 1 - Math.exp(-step * 3));
+    this.sky.lerp(this.tmpColor.set(STAGE_COLOR[this.section.stage].sky).lerp(this.modeTint, this.mode === "classic" ? 0 : 0.35), 1 - Math.exp(-step * 3));
     this.fog.color.copy(this.sky);
     bend.value.x = this.calm ? 0 : Math.sin(this.dist * 0.0052) * 0.0011;
 
@@ -1375,7 +1438,7 @@ export class Engine {
     const close = inSection && (gate.s - this.dist) / Math.max(6, this.track.diff.speed) < 3.2;
     const passCount = this.mode === "live" || this.mode === "training" || this.mode === "quantize" ? this.liveMaxPasses : this.track.level.output.length;
     const currentPass = this.mode === "live" ? this.output.length : Math.min(this.section.pass, this.track.level.output.length - 1);
-    const showPercent = (this.mode === "live" || this.mode === "training" || this.mode === "quantize") && (this.output.length < 3 || this.cacheReveals > 0);
+    const showPercent = this.mode === "live" || this.mode === "quantize" || this.cacheReveals > 0;
     if (this.cacheReveals > 0 && gate) {
       this.gateMeshes.get(gate)?.pcts.forEach((p) => (p.visible = true));
     }
@@ -1416,6 +1479,8 @@ export class Engine {
           : null,
       liveMs: (this.mode === "live" || this.mode === "training" || this.mode === "quantize") && !this.replaying ? this.liveMs : 0,
       cache: this.cacheReveals,
+      loss: this.mode === "training" ? this.loss : 0,
+      qerror: this.mode === "quantize" && this.qErrCount ? this.qErrSum / this.qErrCount : 0,
       recording: this.phase === "demo" ? null : this.recording,
       replayInfo: this.replaying
         ? `REPLAY · ${this.mode === "live" ? "Live" : this.mode === "training" ? "Training" : this.mode === "quantize" ? "Quantize" : "Classic"} level ${this.levelIndex + 1} · gate ${this.replayResolved} of ${this.track.gates.length}`
